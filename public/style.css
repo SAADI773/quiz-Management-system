@@ -1,0 +1,127 @@
+/* Layout idea: a dark stage header over a light scoreboard paper. Team 1 is coral, Team 2 is teal. */
+:root {
+  --stage: #171a36;
+  --stage-2: #232850;
+  --paper: #f3f4fa;
+  --card: #ffffff;
+  --ink: #161a2e;
+  --muted: #5d6384;
+  --line: #d9dcec;
+  --gold: #f2b705;
+  --team1: #d9482b;
+  --team2: #0a8789;
+  --good: #14804a;
+  --bad: #b42318;
+  --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body: "Public Sans", "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { background: var(--paper); color: var(--ink); font: 16px/1.5 var(--body); }
+h1, h2, h3 { font-family: var(--display); line-height: 1.15; margin: 0; text-wrap: balance; }
+button, input { font: inherit; }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+.stage { background: var(--stage); color: #fff; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; max-width: 1100px; margin: 0 auto; }
+.brand { font-family: var(--display); font-weight: 800; font-size: 1.05rem; letter-spacing: .01em; display: flex; align-items: center; gap: 10px; color: #fff; text-decoration: none; }
+.brand i { width: 14px; height: 14px; background: var(--gold); border-radius: 50%; display: inline-block; }
+.bar a.link, .bar button.link { color: #c9cdee; background: none; border: 0; text-decoration: underline; cursor: pointer; padding: 6px; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 24px 20px 64px; }
+.narrow { max-width: 560px; }
+
+.hero { padding: 36px 20px 48px; max-width: 1100px; margin: 0 auto; }
+.hero h1 { font-size: clamp(2rem, 6vw, 3.4rem); font-weight: 800; max-width: 14ch; }
+.hero p { color: #c9cdee; max-width: 46ch; margin: 12px 0 0; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+.card + .card { margin-top: 16px; }
+.stack { display: grid; gap: 14px; }
+label { font-weight: 600; font-size: .9rem; display: grid; gap: 6px; }
+input[type=text], input[type=password], input[type=number] {
+  width: 100%; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink);
+}
+input:focus { border-color: var(--stage-2); }
+.code-input { font-family: var(--display); font-size: 1.6rem; font-weight: 800; letter-spacing: .25em; text-transform: uppercase; text-align: center; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 11px 18px; border-radius: 8px; border: 0; background: var(--stage); color: #fff; font-weight: 700; cursor: pointer; }
+.btn:hover { background: var(--stage-2); }
+.btn.gold { background: var(--gold); color: #1d1600; }
+.btn.gold:hover { background: #ffc61f; }
+.btn.ghost { background: transparent; color: var(--ink); border: 1.5px solid var(--line); }
+.btn.ghost:hover { background: #eef0f9; }
+.btn.danger { background: #fff; color: var(--bad); border: 1.5px solid #f0c4be; }
+.btn.small { padding: 6px 10px; font-size: .85rem; }
+.btn[disabled] { opacity: .45; cursor: not-allowed; }
+.error { color: var(--bad); font-weight: 600; min-height: 1.4em; margin: 0; }
+.muted { color: var(--muted); }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.row.between { justify-content: space-between; }
+
+.pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: .78rem; font-weight: 700; background: #e7e9f5; color: var(--muted); }
+.pill.running { background: #fff1c2; color: #6b4b00; }
+.pill.finished { background: #d6f0e1; color: var(--good); }
+
+/* codes and team slots */
+.code-big { font-family: var(--display); font-weight: 800; font-size: clamp(2.4rem, 9vw, 4rem); letter-spacing: .2em; color: var(--gold); line-height: 1; }
+.slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.slot { border-radius: 12px; padding: 16px; background: var(--card); border: 2px dashed var(--line); min-height: 88px; }
+.slot.t1.filled { border: 2px solid var(--team1); }
+.slot.t2.filled { border: 2px solid var(--team2); }
+.slot small { display: block; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-size: .72rem; }
+.slot strong { font-family: var(--display); font-size: 1.4rem; overflow-wrap: anywhere; }
+
+/* admin scoreboard */
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.score { border-radius: 14px; padding: 18px; background: var(--card); border: 1px solid var(--line); border-top: 8px solid var(--line); position: relative; }
+.score.t1 { border-top-color: var(--team1); }
+.score.t2 { border-top-color: var(--team2); }
+.score .name { font-family: var(--display); font-size: 1.3rem; font-weight: 800; overflow-wrap: anywhere; }
+.score .num { font-family: var(--display); font-size: 3.4rem; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.score .num small { font-size: 1.1rem; color: var(--muted); font-weight: 600; }
+.score .state { color: var(--muted); font-size: .9rem; }
+.score.win { box-shadow: 0 0 0 3px var(--gold); }
+.badge { position: absolute; top: 12px; right: 12px; background: var(--gold); color: #1d1600; font-weight: 800; font-size: .75rem; padding: 3px 10px; border-radius: 99px; }
+.verdict { font-family: var(--display); font-weight: 800; font-size: 1.3rem; margin: 0 0 12px; }
+
+table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tablewrap { overflow-x: auto; }
+details.round { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; }
+details.round > summary { cursor: pointer; padding: 14px 16px; font-weight: 700; display: flex; justify-content: space-between; gap: 10px; list-style-position: inside; }
+details.round .tablewrap { padding: 0 8px 10px; }
+.ans { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.ans span { overflow-wrap: anywhere; }
+.mark { border: 0; border-radius: 6px; padding: 3px 8px; font-weight: 700; font-size: .8rem; cursor: pointer; white-space: nowrap; }
+.mark.ok { background: #d6f0e1; color: var(--good); }
+.mark.no { background: #fde2df; color: var(--bad); }
+.mark.pending { background: #eceef7; color: var(--muted); cursor: default; }
+.edited { font-size: .7rem; color: var(--muted); display: block; }
+.blank { color: var(--muted); font-style: italic; }
+.right { color: var(--good); font-weight: 600; }
+
+/* team quiz */
+.sticky { position: sticky; top: 0; z-index: 5; background: var(--stage); color: #fff; }
+.sticky .bar { padding: 10px 20px; }
+.timer { font-family: var(--display); font-weight: 800; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.timer.low { color: #ff8a77; }
+.progress { height: 4px; background: var(--stage-2); }
+.progress i { display: block; height: 100%; background: var(--gold); transition: width .2s; }
+.jump { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.jump a { padding: 6px 12px; border-radius: 99px; background: var(--card); border: 1px solid var(--line); color: var(--ink); text-decoration: none; font-weight: 600; font-size: .85rem; }
+.round-h { margin: 28px 0 10px; display: flex; align-items: baseline; gap: 10px; scroll-margin-top: 80px; }
+.round-h span { color: var(--muted); font-weight: 600; font-size: .9rem; }
+.q { display: grid; gap: 8px; }
+.q .qt { display: flex; gap: 12px; }
+.q .n { font-family: var(--display); font-weight: 800; color: var(--muted); min-width: 2ch; }
+.q input.filled { border-color: var(--good); }
+.save { font-size: .85rem; color: #c9cdee; }
+.center { text-align: center; }
+.big-check { font-size: 3rem; line-height: 1; color: var(--good); }
+dialog { border: 0; border-radius: 14px; padding: 22px; max-width: 420px; width: calc(100% - 32px); }
+dialog::backdrop { background: rgba(10, 12, 30, .6); }
+dialog p { margin: 8px 0 18px; }
+.codechip { font-family: var(--display); font-weight: 800; letter-spacing: .15em; }
