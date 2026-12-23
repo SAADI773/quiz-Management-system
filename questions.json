@@ -1,79 +1,85 @@
 {
   "title": "General Knowledge Quiz Competition",
+  "defaultQuestionTimeSec": 7,
   "rounds": [
     {
       "name": "World General Knowledge",
+      "description": "Geography, capitals, natural wonders, and global facts.",
       "questions": [
-        { "q": "Which is the largest desert in the world?", "answer": "Antarctic Desert", "accept": ["antarctic desert", "antarctica", "antarctic"] },
-        { "q": "Which country is known as the Land of the Rising Sun?", "answer": "Japan", "accept": ["japan"] },
-        { "q": "What is the smallest independent country in the world?", "answer": "Vatican City", "accept": ["vatican city", "vatican", "holy see"] },
-        { "q": "Which is the longest mountain range in the world?", "answer": "The Andes", "accept": ["andes", "andes mountains"] },
-        { "q": "Which ocean is the deepest in the world?", "answer": "Pacific Ocean", "accept": ["pacific ocean", "pacific"] },
-        { "q": "What is the capital of Australia?", "answer": "Canberra", "accept": ["canberra"] },
-        { "q": "Which country has the most natural lakes?", "answer": "Canada", "accept": ["canada"] },
-        { "q": "Which river flows through Egypt?", "answer": "The Nile River", "accept": ["nile", "nile river"] },
-        { "q": "What is the currency of South Korea?", "answer": "South Korean Won", "accept": ["south korean won", "korean won", "won"] },
-        { "q": "Which continent has the largest number of countries?", "answer": "Africa", "accept": ["africa"] }
+        { "q": "Which is the largest desert in the world?", "answer": "Antarctic Desert", "accept": ["antarctic desert", "antarctica", "antarctic"], "options": ["Sahara Desert", "Antarctic Desert", "Arabian Desert", "Gobi Desert"], "correctIndex": 1 },
+        { "q": "Which country is known as the Land of the Rising Sun?", "answer": "Japan", "accept": ["japan"], "options": ["China", "South Korea", "Japan", "Thailand"], "correctIndex": 2 },
+        { "q": "What is the smallest independent country in the world?", "answer": "Vatican City", "accept": ["vatican city", "vatican", "holy see"], "options": ["Vatican City", "Monaco", "San Marino", "Nauru"], "correctIndex": 0 },
+        { "q": "Which is the longest mountain range in the world?", "answer": "The Andes", "accept": ["andes", "andes mountains"], "options": ["Himalayas", "Rockies", "Alps", "The Andes"], "correctIndex": 3 },
+        { "q": "Which ocean is the deepest in the world?", "answer": "Pacific Ocean", "accept": ["pacific ocean", "pacific"], "options": ["Atlantic Ocean", "Indian Ocean", "Pacific Ocean", "Arctic Ocean"], "correctIndex": 2 },
+        { "q": "What is the capital of Australia?", "answer": "Canberra", "accept": ["canberra"], "options": ["Sydney", "Canberra", "Melbourne", "Perth"], "correctIndex": 1 },
+        { "q": "Which country has the most natural lakes?", "answer": "Canada", "accept": ["canada"], "options": ["Russia", "Finland", "United States", "Canada"], "correctIndex": 3 },
+        { "q": "Which river flows through Egypt?", "answer": "The Nile River", "accept": ["nile", "nile river"], "options": ["The Nile River", "Amazon River", "Tigris River", "Congo River"], "correctIndex": 0 },
+        { "q": "What is the currency of South Korea?", "answer": "South Korean Won", "accept": ["south korean won", "korean won", "won"], "options": ["Yen", "South Korean Won", "Yuan", "Baht"], "correctIndex": 1 },
+        { "q": "Which continent has the largest number of countries?", "answer": "Africa", "accept": ["africa"], "options": ["Asia", "Europe", "Africa", "South America"], "correctIndex": 2 }
       ]
     },
     {
       "name": "Science and Technology",
+      "description": "Physics, chemistry, biology, and modern discoveries.",
       "questions": [
-        { "q": "Which gas is most abundant in Earth's atmosphere?", "answer": "Nitrogen", "accept": ["nitrogen", "=n2"] },
-        { "q": "What is the chemical symbol of gold?", "answer": "Au", "accept": ["=au"] },
-        { "q": "Which part of the human brain controls balance and coordination?", "answer": "Cerebellum", "accept": ["cerebellum"] },
-        { "q": "What is the speed of light in a vacuum?", "answer": "Approximately 300,000 kilometres per second", "accept": ["300000", "299792", "299792458", "3 x 10 8", "3x10 8", "3 10 8"] },
-        { "q": "Which planet has the most prominent ring system?", "answer": "Saturn", "accept": ["saturn"] },
-        { "q": "What is the hardest naturally occurring substance?", "answer": "Diamond", "accept": ["diamond"] },
-        { "q": "Which vitamin is produced in the skin through sunlight exposure?", "answer": "Vitamin D", "accept": ["vitamin d", "=d", "=vit d"] },
-        { "q": "What is the study of earthquakes called?", "answer": "Seismology", "accept": ["seismology"] },
-        { "q": "Which blood cells help the body fight infections?", "answer": "White blood cells", "accept": ["white blood cells", "white blood cell", "white cells", "leukocytes", "leucocytes", "=wbc", "=wbcs"] },
-        { "q": "What does DNA stand for?", "answer": "Deoxyribonucleic Acid", "accept": ["deoxyribonucleic acid"] }
+        { "q": "Which gas is most abundant in Earth's atmosphere?", "answer": "Nitrogen", "accept": ["nitrogen", "=n2"], "options": ["Oxygen", "Carbon Dioxide", "Nitrogen", "Argon"], "correctIndex": 2 },
+        { "q": "What is the chemical symbol of gold?", "answer": "Au", "accept": ["=au"], "options": ["Au", "Ag", "Gd", "Go"], "correctIndex": 0 },
+        { "q": "Which part of the human brain controls balance and coordination?", "answer": "Cerebellum", "accept": ["cerebellum"], "options": ["Cerebrum", "Medulla", "Thalamus", "Cerebellum"], "correctIndex": 3 },
+        { "q": "What is the speed of light in a vacuum?", "answer": "300,000 km/s", "accept": ["300000", "299792", "299792458"], "options": ["150,000 km/s", "300,000 km/s", "450,000 km/s", "1,000,000 km/s"], "correctIndex": 1 },
+        { "q": "Which planet has the most prominent ring system?", "answer": "Saturn", "accept": ["saturn"], "options": ["Jupiter", "Uranus", "Saturn", "Neptune"], "correctIndex": 2 },
+        { "q": "What is the hardest naturally occurring substance?", "answer": "Diamond", "accept": ["diamond"], "options": ["Quartz", "Topaz", "Corundum", "Diamond"], "correctIndex": 3 },
+        { "q": "Which vitamin is produced in the skin through sunlight exposure?", "answer": "Vitamin D", "accept": ["vitamin d", "=d", "=vit d"], "options": ["Vitamin D", "Vitamin C", "Vitamin A", "Vitamin B12"], "correctIndex": 0 },
+        { "q": "What is the study of earthquakes called?", "answer": "Seismology", "accept": ["seismology"], "options": ["Volcanology", "Seismology", "Geology", "Meteorology"], "correctIndex": 1 },
+        { "q": "Which blood cells help the body fight infections?", "answer": "White blood cells", "accept": ["white blood cells", "leukocytes", "=wbc"], "options": ["Red blood cells", "Platelets", "White blood cells", "Plasma cells"], "correctIndex": 2 },
+        { "q": "What does DNA stand for?", "answer": "Deoxyribonucleic Acid", "accept": ["deoxyribonucleic acid"], "options": ["Deoxyribonucleic Acid", "Dynamic Nuclear Acid", "Diribose Nucleic Atom", "Dioxide Nitrogen Acid"], "correctIndex": 0 }
       ]
     },
     {
       "name": "Pakistan General Knowledge",
+      "description": "National heritage, history, geography, and iconic landmarks.",
       "questions": [
-        { "q": "Who was the first Governor-General of Pakistan?", "answer": "Quaid-e-Azam Muhammad Ali Jinnah", "accept": ["jinnah", "quaid e azam", "quaid azam", "quaid i azam"] },
-        { "q": "In which year was the first constitution of Pakistan introduced?", "answer": "1956", "accept": ["1956"] },
-        { "q": "Which is the highest mountain peak in Pakistan?", "answer": "K2", "accept": ["=k2", "=mount k2", "=mt k2", "godwin austen", "chogori"] },
-        { "q": "Who wrote the national anthem of Pakistan?", "answer": "Hafeez Jalandhari", "accept": ["hafeez jalandhari", "hafiz jalandhari", "hafeez jalandri", "jalandhari"] },
-        { "q": "Which is the largest province of Pakistan by area?", "answer": "Balochistan", "accept": ["balochistan", "baluchistan"] },
-        { "q": "What is the national flower of Pakistan?", "answer": "Jasmine", "accept": ["jasmine", "jasmin", "chambeli", "yasmin"] },
-        { "q": "In which city is the Pakistan Monument located?", "answer": "Islamabad", "accept": ["islamabad"] },
-        { "q": "Who was the first woman Prime Minister of Pakistan?", "answer": "Benazir Bhutto", "accept": ["benazir bhutto", "benazir", "benazeer bhutto"] },
-        { "q": "Which pass connects Pakistan with Afghanistan?", "answer": "Khyber Pass", "accept": ["khyber pass", "khyber", "khaibar pass"] },
-        { "q": "What is the national animal of Pakistan?", "answer": "Markhor", "accept": ["markhor"] }
+        { "q": "Who was the first Governor-General of Pakistan?", "answer": "Quaid-e-Azam Muhammad Ali Jinnah", "accept": ["jinnah", "quaid e azam"], "options": ["Liaquat Ali Khan", "Quaid-e-Azam Muhammad Ali Jinnah", "Allama Iqbal", "Khawaja Nazimuddin"], "correctIndex": 1 },
+        { "q": "In which year was the first constitution of Pakistan introduced?", "answer": "1956", "accept": ["1956"], "options": ["1947", "1952", "1956", "1962"], "correctIndex": 2 },
+        { "q": "Which is the highest mountain peak in Pakistan?", "answer": "K2", "accept": ["=k2", "godwin austen"], "options": ["Nanga Parbat", "Rakaposhi", "Tirich Mir", "K2"], "correctIndex": 3 },
+        { "q": "Who wrote the national anthem of Pakistan?", "answer": "Hafeez Jalandhari", "accept": ["hafeez jalandhari", "jalandhari"], "options": ["Hafeez Jalandhari", "Allama Iqbal", "Faiz Ahmed Faiz", "Ahmad G. Chagla"], "correctIndex": 0 },
+        { "q": "Which is the largest province of Pakistan by area?", "answer": "Balochistan", "accept": ["balochistan", "baluchistan"], "options": ["Punjab", "Balochistan", "Sindh", "Khyber Pakhtunkhwa"], "correctIndex": 1 },
+        { "q": "What is the national flower of Pakistan?", "answer": "Jasmine", "accept": ["jasmine", "chambeli"], "options": ["Rose", "Lotus", "Jasmine", "Sunflower"], "correctIndex": 2 },
+        { "q": "In which city is the Pakistan Monument located?", "answer": "Islamabad", "accept": ["islamabad"], "options": ["Lahore", "Karachi", "Rawalpindi", "Islamabad"], "correctIndex": 3 },
+        { "q": "Who was the first woman Prime Minister of Pakistan?", "answer": "Benazir Bhutto", "accept": ["benazir bhutto", "benazir"], "options": ["Benazir Bhutto", "Fatima Jinnah", "Hina Rabbani Khar", "Fahmida Mirza"], "correctIndex": 0 },
+        { "q": "Which pass connects Pakistan with Afghanistan?", "answer": "Khyber Pass", "accept": ["khyber pass", "khyber"], "options": ["Bolan Pass", "Khyber Pass", "Khunjerab Pass", "Lowari Pass"], "correctIndex": 1 },
+        { "q": "What is the national animal of Pakistan?", "answer": "Markhor", "accept": ["markhor"], "options": ["Snow Leopard", "Chakor", "Markhor", "Indus Dolphin"], "correctIndex": 2 }
       ]
     },
     {
       "name": "History and Literature",
+      "description": "Turning points in world history and timeless literary classics.",
       "questions": [
-        { "q": "Who was the first person to walk on the Moon?", "answer": "Neil Armstrong", "accept": ["neil armstrong", "armstrong"] },
-        { "q": "Who wrote the famous play Hamlet?", "answer": "William Shakespeare", "accept": ["william shakespeare", "shakespeare"] },
-        { "q": "Who is known as the Father of History?", "answer": "Herodotus", "accept": ["herodotus"] },
-        { "q": "In which year did World War II end?", "answer": "1945", "accept": ["1945"] },
-        { "q": "Who wrote the novel Pride and Prejudice?", "answer": "Jane Austen", "accept": ["jane austen", "austen"] },
-        { "q": "Who was the founder of the Mughal Empire in India?", "answer": "Babur", "accept": ["babur", "babar", "zahir ud din muhammad babur"] },
-        { "q": "Which ancient civilization developed along the Indus River?", "answer": "Indus Valley Civilization", "accept": ["indus valley", "harappan", "harappa"] },
-        { "q": "Who wrote The Republic?", "answer": "Plato", "accept": ["plato"] },
-        { "q": "Who is known as the poet of the East?", "answer": "Allama Muhammad Iqbal", "accept": ["iqbal"] },
-        { "q": "Which famous wall was built to protect China from invasions?", "answer": "The Great Wall of China", "accept": ["great wall of china", "great wall"] }
+        { "q": "Who was the first person to walk on the Moon?", "answer": "Neil Armstrong", "accept": ["neil armstrong", "armstrong"], "options": ["Buzz Aldrin", "Yuri Gagarin", "Neil Armstrong", "Michael Collins"], "correctIndex": 2 },
+        { "q": "Who wrote the famous play Hamlet?", "answer": "William Shakespeare", "accept": ["william shakespeare", "shakespeare"], "options": ["William Shakespeare", "Charles Dickens", "Christopher Marlowe", "John Milton"], "correctIndex": 0 },
+        { "q": "Who is known as the Father of History?", "answer": "Herodotus", "accept": ["herodotus"], "options": ["Thucydides", "Herodotus", "Aristotle", "Socrates"], "correctIndex": 1 },
+        { "q": "In which year did World War II end?", "answer": "1945", "accept": ["1945"], "options": ["1939", "1943", "1947", "1945"], "correctIndex": 3 },
+        { "q": "Who wrote the novel Pride and Prejudice?", "answer": "Jane Austen", "accept": ["jane austen", "austen"], "options": ["Emily Bronte", "Jane Austen", "Mary Shelley", "Virginia Woolf"], "correctIndex": 1 },
+        { "q": "Who was the founder of the Mughal Empire in India?", "answer": "Babur", "accept": ["babur", "babar"], "options": ["Akbar", "Humayun", "Babur", "Aurangzeb"], "correctIndex": 2 },
+        { "q": "Which ancient civilization developed along the Indus River?", "answer": "Indus Valley Civilization", "accept": ["indus valley", "harappan"], "options": ["Mesopotamian", "Indus Valley Civilization", "Egyptian", "Minoan"], "correctIndex": 1 },
+        { "q": "Who wrote The Republic?", "answer": "Plato", "accept": ["plato"], "options": ["Homer", "Sophocles", "Aristotle", "Plato"], "correctIndex": 3 },
+        { "q": "Who is known as the poet of the East?", "answer": "Allama Muhammad Iqbal", "accept": ["iqbal"], "options": ["Allama Muhammad Iqbal", "Mirza Ghalib", "Faiz Ahmed Faiz", "Rumi"], "correctIndex": 0 },
+        { "q": "Which famous wall was built to protect China from invasions?", "answer": "The Great Wall of China", "accept": ["great wall of china", "great wall"], "options": ["Hadrian's Wall", "The Great Wall of China", "Berlin Wall", "Western Wall"], "correctIndex": 1 }
       ]
     },
     {
       "name": "Sports, Organisations and Miscellaneous",
+      "description": "Athletics, global institutions, games, and rapid-fire trivia.",
       "questions": [
-        { "q": "How many players are there in a cricket team on the field?", "answer": "11", "accept": ["11", "eleven"] },
-        { "q": "Which country hosted the first modern Olympic Games in 1896?", "answer": "Greece", "accept": ["greece"] },
-        { "q": "What does UNESCO stand for?", "answer": "United Nations Educational, Scientific and Cultural Organization", "accept": ["united nations educational scientific and cultural organization", "united nations educational scientific and cultural organisation", "united nations educational scientific cultural organization"] },
-        { "q": "Which sport is associated with Wimbledon?", "answer": "Tennis", "accept": ["tennis", "lawn tennis"] },
-        { "q": "How many rings are there in the Olympic symbol?", "answer": "Five", "accept": ["five", "5"] },
-        { "q": "Where is the headquarters of the United Nations located?", "answer": "New York City, USA", "accept": ["new york", "nyc"] },
-        { "q": "Which chess piece can move in an L-shaped pattern?", "answer": "Knight", "accept": ["knight", "horse"] },
-        { "q": "What does WWW stand for?", "answer": "World Wide Web", "accept": ["world wide web"] },
-        { "q": "Which instrument is used to measure atmospheric pressure?", "answer": "Barometer", "accept": ["barometer"] },
-        { "q": "Which international organisation is responsible for maintaining global public health?", "answer": "World Health Organization (WHO)", "accept": ["world health organization", "world health organisation", "=who"] }
+        { "q": "How many players are there in a cricket team on the field?", "answer": "11", "accept": ["11", "eleven"], "options": ["9", "10", "11", "12"], "correctIndex": 2 },
+        { "q": "Which country hosted the first modern Olympic Games in 1896?", "answer": "Greece", "accept": ["greece"], "options": ["France", "Greece", "Italy", "United Kingdom"], "correctIndex": 1 },
+        { "q": "What does UNESCO stand for?", "answer": "UN Educational, Scientific & Cultural Org", "accept": ["united nations educational scientific and cultural organization"], "options": ["UN Educational, Scientific & Cultural Org", "UN Environmental & Safety Council", "UN Economic & Social Committee", "UN Energy & Space Commission"], "correctIndex": 0 },
+        { "q": "Which sport is associated with Wimbledon?", "answer": "Tennis", "accept": ["tennis"], "options": ["Badminton", "Golf", "Squash", "Tennis"], "correctIndex": 3 },
+        { "q": "How many rings are there in the Olympic symbol?", "answer": "Five", "accept": ["five", "5"], "options": ["Four", "Five", "Six", "Seven"], "correctIndex": 1 },
+        { "q": "Where is the headquarters of the United Nations located?", "answer": "New York City, USA", "accept": ["new york", "nyc"], "options": ["Geneva, Switzerland", "Vienna, Austria", "New York City, USA", "Paris, France"], "correctIndex": 2 },
+        { "q": "Which chess piece can move in an L-shaped pattern?", "answer": "Knight", "accept": ["knight", "horse"], "options": ["Knight", "Bishop", "Rook", "Queen"], "correctIndex": 0 },
+        { "q": "What does WWW stand for?", "answer": "World Wide Web", "accept": ["world wide web"], "options": ["World Wireless Web", "Wide World Window", "World Wide Web", "Web Wide Wire"], "correctIndex": 2 },
+        { "q": "Which instrument is used to measure atmospheric pressure?", "answer": "Barometer", "accept": ["barometer"], "options": ["Thermometer", "Barometer", "Anemometer", "Hygrometer"], "correctIndex": 1 },
+        { "q": "Which international organisation maintains global public health?", "answer": "World Health Organization (WHO)", "accept": ["world health organization", "=who"], "options": ["UNICEF", "WTO", "IMF", "World Health Organization (WHO)"], "correctIndex": 3 }
       ]
     }
   ]

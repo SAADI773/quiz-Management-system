@@ -1,5 +1,6 @@
 'use strict';
-// Quiz competition server. No dependencies: run with `node server.js`.
+// Quiz competition server — live admin-paced MCQ quiz with 7s timer & SSE.
+// Zero dependencies: run with `node server.js`.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -10,28 +11,73 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const GRACE_MS = 15000; // time allowed after the deadline for the auto-submit to arrive
+const ANSWER_GRACE_MS = 1200; // small network grace after the 7s timer hits 0
 const MAX_ANSWER_LEN = 300;
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-// ---------- questions ----------
+// ---------- default question bank ----------
 const quizFile = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
+const DEFAULT_QUESTION_TIME_SEC = Number(quizFile.defaultQuestionTimeSec) || 7;
 const QUESTIONS = [];
 const ROUNDS = [];
+
 quizFile.rounds.forEach((round, ri) => {
-  ROUNDS.push({ name: round.name, total: round.questions.length });
+  ROUNDS.push({
+    index: ri,
+    name: round.name,
+    description: round.description || '',
+    total: round.questions.length,
+  });
   round.questions.forEach((q) => {
+    const options = Array.isArray(q.options) && q.options.length === 4 ? q.options.map(String) : null;
+    const correctIndex = options && Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < 4 ? q.correctIndex : 0;
     QUESTIONS.push({
       id: 'q' + (QUESTIONS.length + 1),
       number: QUESTIONS.length + 1,
       round: ri,
       roundName: round.name,
       q: q.q,
-      answer: q.answer,
-      accept: q.accept.map(normalizeRule),
+      answer: options ? options[correctIndex] : q.answer,
+      accept: Array.isArray(q.accept) ? q.accept.map(normalizeRule) : [normalizeRule(q.answer)],
+      options,
+      correctIndex,
+      isCustom: false,
     });
   });
 });
+
+function cloneQuestionForRoom(q, number) {
+  return {
+    id: q.id,
+    number,
+    round: q.round || 0,
+    roundName: q.roundName || 'Admin Questions',
+    q: q.q,
+    answer: q.options ? q.options[q.correctIndex] : q.answer,
+    options: q.options ? [...q.options] : null,
+    correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
+    isCustom: !!q.isCustom,
+  };
+}
+
+function roomQuestions(room) {
+  return Array.isArray(room.questions) && room.questions.length ? room.questions : QUESTIONS;
+}
+
+function renumberQuestions(room) {
+  if (!Array.isArray(room.questions)) return;
+  room.questions.forEach((q, i) => { q.number = i + 1; });
+}
+
+function roundsFor(qs) {
+  const map = new Map();
+  qs.forEach((q) => {
+    const key = q.roundName || 'Admin Questions';
+    if (!map.has(key)) map.set(key, { name: key, total: 0 });
+    map.get(key).total++;
+  });
+  return Array.from(map.values());
+}
 
 function normalize(s) {
   return String(s)
@@ -44,16 +90,19 @@ function normalize(s) {
     .replace(/^(the|a|an) /, '');
 }
 function normalizeRule(r) {
-  const exact = r.startsWith('=');
-  return { text: normalize(exact ? r.slice(1) : r), exact };
+  const s = String(r || '');
+  const exact = s.startsWith('=');
+  return { text: normalize(exact ? s.slice(1) : s), exact };
 }
-// A rule starting with "=" must match the whole answer. Other rules match
-// when the answer is equal to them or contains them as whole words.
-function isCorrect(given, question) {
+function isCorrectLegacy(given, question) {
   const a = normalize(given);
   if (!a) return false;
+  const rules = Array.isArray(question.accept) ? question.accept : [normalizeRule(question.answer)];
   const padded = ' ' + a + ' ';
-  return question.accept.some((r) => (r.exact ? a === r.text : padded.includes(' ' + r.text + ' ')));
+  return rules.some((r) => {
+    const rule = typeof r === 'string' ? normalizeRule(r) : r;
+    return rule.exact ? a === rule.text : padded.includes(' ' + rule.text + ' ');
+  });
 }
 
 // ---------- state ----------
@@ -64,6 +113,7 @@ try {
 } catch (e) {
   console.error('Could not read saved state, starting empty:', e.message);
 }
+
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
@@ -75,12 +125,68 @@ function save() {
     } catch (e) {
       console.error('Save failed:', e.message);
     }
-  }, 200);
+  }, 150);
 }
+
+// ---------- real-time SSE broadcast & auto-lock timers ----------
+const sseClients = new Map(); // roomCode -> Set<http.ServerResponse>
+const lockTimers = new Map(); // roomCode -> Timeout
+
+function broadcast(code, type = 'update') {
+  const set = sseClients.get(code);
+  if (!set || !set.size) return;
+  const payload = `data: ${JSON.stringify({ type, ts: Date.now() })}\n\n`;
+  for (const res of set) {
+    try { res.write(payload); } catch { set.delete(res); }
+  }
+}
+
+function addSseClient(code, res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.write(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
+  if (!sseClients.has(code)) sseClients.set(code, new Set());
+  sseClients.get(code).add(res);
+  const keepAlive = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch { clearInterval(keepAlive); }
+  }, 20000);
+  res.on('close', () => {
+    clearInterval(keepAlive);
+    const set = sseClients.get(code);
+    if (set) {
+      set.delete(res);
+      if (!set.size) sseClients.delete(code);
+    }
+  });
+}
+
+function clearLockTimer(code) {
+  const t = lockTimers.get(code);
+  if (t) { clearTimeout(t); lockTimers.delete(code); }
+}
+
+function scheduleLockTimer(room) {
+  clearLockTimer(room.code);
+  if (room.status !== 'running' || room.questionPhase !== 'active' || !room.questionDeadline) return;
+  const delay = Math.max(50, room.questionDeadline - Date.now() + 80);
+  const timer = setTimeout(() => {
+    lockTimers.delete(room.code);
+    if (refresh(room)) broadcast(room.code, 'locked');
+  }, delay);
+  lockTimers.set(room.code, timer);
+}
+
+// Re-arm timers for any running room loaded from disk
+Object.values(state.rooms).forEach((room) => {
+  if (room.status === 'running' && room.questionPhase === 'active') scheduleLockTimer(room);
+});
 
 const adminTokens = new Map(); // token -> expiry
 const ADMIN_TTL = 12 * 3600 * 1000;
-
 const rid = (n) => crypto.randomBytes(n).toString('hex');
 
 function newCode() {
@@ -92,41 +198,223 @@ function newCode() {
   throw new Error('Could not make a code');
 }
 
-function deadlineOf(room) {
-  return room.durationMin > 0 && room.startedAt ? room.startedAt + room.durationMin * 60000 : null;
+function getQuestionTimeMs(room) {
+  const sec = Number(room.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC;
+  return Math.max(3, Math.min(60, sec)) * 1000;
 }
 
-// Moves a room forward when time has run out or both teams have submitted.
-function refresh(room) {
-  if (room.status !== 'running') return;
+function currentQuestion(room) {
+  const qs = roomQuestions(room);
+  const idx = Number(room.currentIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= qs.length) return null;
+  return qs[idx];
+}
+
+function launchQuestion(room, index, options = {}) {
+  const qs = roomQuestions(room);
+  if (!qs.length) throw new HttpError(400, 'Add at least one question before starting.');
+  const idx = Math.max(0, Math.min(qs.length - 1, index));
   const now = Date.now();
-  const deadline = deadlineOf(room);
-  if (deadline && now > deadline + GRACE_MS) {
+  room.status = 'running';
+  room.currentIndex = idx;
+  room.questionStartedAt = now;
+  room.questionDeadline = now + getQuestionTimeMs(room);
+  room.questionPhase = 'active';
+  room.lockedAt = null;
+  if (options.clearAnswers) {
+    const qid = qs[idx].id;
     room.teams.forEach((t) => {
-      if (!t.submittedAt) { t.submittedAt = now; t.autoSubmitted = true; }
+      if (t.answers) delete t.answers[qid];
+      if (t.overrides) delete t.overrides[qid];
     });
   }
-  if (room.teams.length === 2 && room.teams.every((t) => t.submittedAt)) {
-    room.status = 'finished';
-    room.finishedAt = now;
-    save();
-  }
+  save();
+  scheduleLockTimer(room);
+  broadcast(room.code, 'question');
 }
 
-function grade(team) {
+// Moves active question to 'review' when timer expires OR both teams have locked in.
+function refresh(room) {
+  if (room.status !== 'running') return false;
+  // Legacy room support
+  if (typeof room.currentIndex !== 'number') return false;
+
+  const qs = roomQuestions(room);
+  if (!qs.length || room.currentIndex < 0) return false;
+  if (room.questionPhase !== 'active') return false;
+
+  const cur = currentQuestion(room);
+  const now = Date.now();
+  const bothAnswered = cur && room.teams.length >= 2 && room.teams.every((t) => t.answers && t.answers[cur.id] !== undefined);
+  const expired = room.questionDeadline && now >= room.questionDeadline;
+
+  if (bothAnswered || expired) {
+    room.questionPhase = 'review';
+    room.lockedAt = now;
+    clearLockTimer(room.code);
+    save();
+    return true;
+  }
+  return false;
+}
+
+function grade(room, team) {
+  const qs = roomQuestions(room);
   const results = {};
   let score = 0;
-  for (const q of QUESTIONS) {
-    const given = (team.answers && team.answers[q.id]) || '';
-    const auto = isCorrect(given, q);
+  let answered = 0;
+  let totalResponseMs = 0;
+  let correctResponseMs = 0;
+
+  for (const q of qs) {
+    const raw = team.answers ? team.answers[q.id] : undefined;
+    let given = '';
+    let optionIndex = null;
+    let responseMs = null;
+    let auto = false;
+
+    if (raw && typeof raw === 'object' && Number.isInteger(raw.optionIndex)) {
+      optionIndex = raw.optionIndex;
+      given = (q.options && q.options[optionIndex]) ? q.options[optionIndex] : String(raw.text || '');
+      responseMs = typeof raw.responseMs === 'number' ? raw.responseMs : null;
+      auto = optionIndex === q.correctIndex;
+      answered++;
+      if (responseMs !== null) totalResponseMs += responseMs;
+    } else if (typeof raw === 'string' && raw.trim()) {
+      given = raw.trim();
+      auto = isCorrectLegacy(given, q);
+      answered++;
+    }
+
     const ov = team.overrides && typeof team.overrides[q.id] === 'boolean' ? team.overrides[q.id] : null;
     const correct = ov === null ? auto : ov;
-    results[q.id] = { given, auto, override: ov, correct };
-    if (correct) score++;
+    results[q.id] = { given, optionIndex, responseMs, auto, override: ov, correct };
+    if (correct) {
+      score++;
+      if (responseMs !== null) correctResponseMs += responseMs;
+    }
   }
-  return { score, results };
+  return { score, answered, totalResponseMs, correctResponseMs, results };
 }
 
+function sanitizeRoomMeta(room) {
+  const qs = roomQuestions(room);
+  return {
+    code: room.code,
+    name: room.name,
+    status: room.status,
+    questionTimeSec: Number(room.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC,
+    totalQuestions: qs.length,
+    currentIndex: typeof room.currentIndex === 'number' ? room.currentIndex : -1,
+    questionPhase: room.questionPhase || 'idle',
+    questionStartedAt: room.questionStartedAt || null,
+    questionDeadline: room.questionDeadline || null,
+    createdAt: room.createdAt,
+    startedAt: room.startedAt || null,
+    finishedAt: room.finishedAt || null,
+    serverNow: Date.now(),
+  };
+}
+
+function teamStatePayload(room, team) {
+  const qs = roomQuestions(room);
+  const cur = room.status === 'running' ? currentQuestion(room) : null;
+  const isReview = room.questionPhase === 'review';
+  const myRaw = cur && team.answers ? team.answers[cur.id] : undefined;
+  const myPicked = myRaw && typeof myRaw === 'object' ? myRaw.optionIndex : null;
+  const myResponseMs = myRaw && typeof myRaw === 'object' ? myRaw.responseMs : null;
+
+  const teamStats = room.teams.map((t) => {
+    const g = grade(room, t);
+    const curAns = cur && t.answers ? t.answers[cur.id] : undefined;
+    return {
+      id: t.id,
+      name: t.name,
+      answeredCurrent: curAns !== undefined,
+      // Only reveal live scores after a question locks (review) or when quiz finishes
+      score: (room.status === 'finished' || isReview || room.status === 'running') ? g.score : 0,
+      answered: g.answered,
+      correctResponseMs: g.correctResponseMs,
+      pickedCurrent: (isReview && curAns && typeof curAns === 'object') ? curAns.optionIndex : null,
+      responseMsCurrent: (curAns && typeof curAns === 'object') ? curAns.responseMs : null,
+      correctCurrent: (isReview && curAns && typeof curAns === 'object') ? (curAns.optionIndex === cur.correctIndex) : null,
+    };
+  });
+
+  // Never send correctIndex to teams while question is active!
+  const currentQ = cur ? {
+    id: cur.id,
+    number: cur.number,
+    roundName: cur.roundName || 'Admin Questions',
+    q: cur.q,
+    options: cur.options || [cur.answer, '—', '—', '—'],
+    correctIndex: isReview ? cur.correctIndex : null,
+    myOptionIndex: myPicked,
+    myResponseMs,
+    myCorrect: isReview && myPicked !== null ? (myPicked === cur.correctIndex) : null,
+  } : null;
+
+  return {
+    room: sanitizeRoomMeta(room),
+    team: { id: team.id, name: team.name },
+    teams: teamStats,
+    currentQuestion: currentQ,
+    title: quizFile.title,
+  };
+}
+
+function adminDetail(room) {
+  const qs = roomQuestions(room);
+  const cur = room.status === 'running' ? currentQuestion(room) : null;
+  const teams = room.teams.map((t) => {
+    const g = grade(room, t);
+    const curAns = cur && t.answers ? t.answers[cur.id] : undefined;
+    return {
+      id: t.id,
+      name: t.name,
+      answered: g.answered,
+      score: g.score,
+      correctResponseMs: g.correctResponseMs,
+      answeredCurrent: curAns !== undefined,
+      pickedCurrent: (curAns && typeof curAns === 'object') ? curAns.optionIndex : null,
+      responseMsCurrent: (curAns && typeof curAns === 'object') ? curAns.responseMs : null,
+      results: g.results,
+    };
+  });
+  return {
+    room: sanitizeRoomMeta(room),
+    teams,
+    questions: qs.map((q) => ({
+      id: q.id,
+      number: q.number,
+      roundName: q.roundName || 'Admin Questions',
+      q: q.q,
+      options: q.options || null,
+      correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
+      answer: q.options ? q.options[q.correctIndex] : q.answer,
+      isCustom: !!q.isCustom,
+    })),
+    rounds: roundsFor(qs),
+    total: qs.length,
+    serverNow: Date.now(),
+  };
+}
+
+function roomSummary(room) {
+  const qs = roomQuestions(room);
+  return {
+    code: room.code,
+    name: room.name,
+    status: room.status,
+    questionTimeSec: Number(room.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC,
+    totalQuestions: qs.length,
+    currentIndex: typeof room.currentIndex === 'number' ? room.currentIndex : -1,
+    createdAt: room.createdAt,
+    teams: room.teams.map((t) => ({ id: t.id, name: t.name })),
+  };
+}
+
+// ---------- helpers ----------
 function findTeam(token) {
   if (!token) return null;
   for (const room of Object.values(state.rooms)) {
@@ -136,7 +424,6 @@ function findTeam(token) {
   return null;
 }
 
-// ---------- http helpers ----------
 function send(res, status, body) {
   const data = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -166,61 +453,31 @@ function bearer(req) {
   const h = req.headers.authorization || '';
   return h.startsWith('Bearer ') ? h.slice(7) : '';
 }
-function requireAdmin(req) {
-  const t = bearer(req);
+function isValidAdminToken(t) {
   const exp = adminTokens.get(t);
-  if (!exp || exp < Date.now()) throw new HttpError(401, 'Admin sign-in needed');
+  return !!(exp && exp >= Date.now());
+}
+function requireAdmin(req) {
+  if (!isValidAdminToken(bearer(req))) throw new HttpError(401, 'Admin sign-in needed');
 }
 function safeEqual(a, b) {
   const ha = crypto.createHash('sha256').update(String(a)).digest();
   const hb = crypto.createHash('sha256').update(String(b)).digest();
   return crypto.timingSafeEqual(ha, hb);
 }
-function cleanAnswers(input) {
-  const out = {};
-  if (input && typeof input === 'object') {
-    for (const q of QUESTIONS) {
-      const v = input[q.id];
-      if (typeof v === 'string' && v.trim()) out[q.id] = v.trim().slice(0, MAX_ANSWER_LEN);
-    }
+function validateMcq(b) {
+  const qText = String(b.q || '').trim().slice(0, 300);
+  if (qText.length < 4) throw new HttpError(400, 'Enter a question (at least 4 characters).');
+  const rawOpts = Array.isArray(b.options) ? b.options : [];
+  if (rawOpts.length !== 4) throw new HttpError(400, 'Provide exactly 4 answer options.');
+  const options = rawOpts.map((o) => String(o || '').trim().slice(0, MAX_ANSWER_LEN));
+  if (options.some((o) => !o)) throw new HttpError(400, 'All 4 options must be filled in.');
+  const correctIndex = Number(b.correctIndex);
+  if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex > 3) {
+    throw new HttpError(400, 'Select which option (A, B, C, or D) is correct.');
   }
-  return out;
-}
-const answeredCount = (team) => Object.keys(team.answers || {}).length;
-
-function roomSummary(room) {
-  return {
-    code: room.code,
-    name: room.name,
-    status: room.status,
-    durationMin: room.durationMin,
-    createdAt: room.createdAt,
-    teams: room.teams.map((t) => ({ id: t.id, name: t.name, submitted: !!t.submittedAt })),
-  };
-}
-
-function adminDetail(room) {
-  const teams = room.teams.map((t) => {
-    const g = grade(t);
-    return {
-      id: t.id,
-      name: t.name,
-      submitted: !!t.submittedAt,
-      submittedAt: t.submittedAt || null,
-      autoSubmitted: !!t.autoSubmitted,
-      answered: answeredCount(t),
-      score: g.score,
-      results: g.results,
-    };
-  });
-  return {
-    room: { ...roomSummary(room), startedAt: room.startedAt || null, deadline: deadlineOf(room), finishedAt: room.finishedAt || null },
-    teams,
-    questions: QUESTIONS.map((q) => ({ id: q.id, number: q.number, round: q.round, roundName: q.roundName, q: q.q, answer: q.answer })),
-    rounds: ROUNDS,
-    total: QUESTIONS.length,
-    serverNow: Date.now(),
-  };
+  const roundName = String(b.roundName || 'Admin Questions').trim().slice(0, 60) || 'Admin Questions';
+  return { q: qText, options, correctIndex, answer: options[correctIndex], roundName };
 }
 
 // ---------- API ----------
@@ -229,82 +486,113 @@ async function handleApi(req, res, url) {
   const p = url.pathname;
   let m;
 
-  // Team: join with a code
+  // Public info for landing page
+  if (method === 'GET' && p === '/api/info') {
+    return send(res, 200, {
+      title: quizFile.title,
+      defaultQuestionTimeSec: DEFAULT_QUESTION_TIME_SEC,
+      totalQuestions: QUESTIONS.length,
+      rounds: ROUNDS,
+    });
+  }
+
+  // Real-time Server-Sent Events stream
+  if (method === 'GET' && p === '/api/events') {
+    const role = url.searchParams.get('role');
+    const token = url.searchParams.get('token') || '';
+    if (role === 'team') {
+      const found = findTeam(token);
+      if (!found) throw new HttpError(401, 'Team not found');
+      return addSseClient(found.room.code, res);
+    }
+    if (role === 'admin') {
+      const code = String(url.searchParams.get('code') || '').toUpperCase();
+      if (!isValidAdminToken(token) || !state.rooms[code]) throw new HttpError(401, 'Unauthorized');
+      return addSseClient(code, res);
+    }
+    throw new HttpError(400, 'Invalid stream role');
+  }
+
+  // Team: join with passcode & name
   if (method === 'POST' && p === '/api/join') {
     const b = await readBody(req);
     const code = String(b.code || '').trim().toUpperCase();
     const name = String(b.teamName || '').trim().replace(/\s+/g, ' ');
     const room = state.rooms[code];
-    if (!room) throw new HttpError(404, 'That code was not found. Check it and try again.');
+    if (!room) throw new HttpError(404, 'Passcode not found. Check the 6-character code and try again.');
     refresh(room);
     if (name.length < 2 || name.length > 30) throw new HttpError(400, 'Team name must be 2 to 30 characters.');
     if (room.status !== 'lobby') throw new HttpError(409, 'This quiz has already started.');
     if (room.teams.length >= 2) throw new HttpError(409, 'Both teams have already joined this quiz.');
-    if (room.teams.some((t) => t.name.toLowerCase() === name.toLowerCase())) throw new HttpError(409, 'The other team already uses that name. Pick a different one.');
+    if (room.teams.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
+      throw new HttpError(409, 'The other team already chose that name. Pick a different one.');
+    }
     const team = { id: rid(4), name, token: rid(16), joinedAt: Date.now(), answers: {}, overrides: {} };
     room.teams.push(team);
     save();
-    return send(res, 200, { token: team.token });
+    broadcast(room.code, 'team_joined');
+    return send(res, 200, { token: team.token, code: room.code });
   }
 
   // Team: current state
   if (method === 'GET' && p === '/api/team/state') {
     const found = findTeam(bearer(req));
-    if (!found) throw new HttpError(401, 'Team not found. Join again with the code.');
+    if (!found) throw new HttpError(401, 'Team not found. Join again with the passcode.');
     const { room, team } = found;
-    refresh(room);
-    const showQuestions = room.status === 'running' && !team.submittedAt;
-    return send(res, 200, {
-      room: { code: room.code, name: room.name, status: room.status, durationMin: room.durationMin, startedAt: room.startedAt || null, deadline: deadlineOf(room), serverNow: Date.now() },
-      team: { id: team.id, name: team.name, submitted: !!team.submittedAt },
-      teams: room.teams.map((t) => ({ id: t.id, name: t.name, submitted: !!t.submittedAt })),
-      questions: showQuestions ? QUESTIONS.map((q) => ({ id: q.id, number: q.number, round: q.round, roundName: q.roundName, q: q.q })) : null,
-      answers: showQuestions ? team.answers : null,
-      title: quizFile.title,
-    });
+    if (refresh(room)) broadcast(room.code, 'locked');
+    return send(res, 200, teamStatePayload(room, team));
   }
 
-  // Team: autosave
-  if (method === 'PUT' && p === '/api/team/answers') {
+  // Team: lock in an MCQ answer for the active question
+  if (method === 'POST' && p === '/api/team/answer') {
     const found = findTeam(bearer(req));
-    if (!found) throw new HttpError(401, 'Team not found');
+    if (!found) throw new HttpError(401, 'Team not found.');
     const { room, team } = found;
     refresh(room);
-    if (room.status !== 'running' || team.submittedAt) throw new HttpError(409, 'Answers are closed.');
-    const b = await readBody(req);
-    team.answers = cleanAnswers(b.answers);
-    save();
-    return send(res, 200, { ok: true, answered: answeredCount(team) });
-  }
-
-  // Team: final submit
-  if (method === 'POST' && p === '/api/team/submit') {
-    const found = findTeam(bearer(req));
-    if (!found) throw new HttpError(401, 'Team not found');
-    const { room, team } = found;
-    refresh(room);
-    if (team.submittedAt) return send(res, 200, { ok: true, already: true });
     if (room.status !== 'running') throw new HttpError(409, 'The quiz is not running.');
+    const cur = currentQuestion(room);
+    if (!cur) throw new HttpError(409, 'No active question.');
     const b = await readBody(req);
-    if (b.answers) team.answers = cleanAnswers(b.answers);
-    team.submittedAt = Date.now();
-    refresh(room);
+    if (b.questionId !== cur.id) throw new HttpError(409, 'Question has changed.');
+    const optionIndex = Number(b.optionIndex);
+    if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex > 3) {
+      throw new HttpError(400, 'Select a valid option (A–D).');
+    }
+    const now = Date.now();
+    if (room.questionPhase !== 'active' || (room.questionDeadline && now > room.questionDeadline + ANSWER_GRACE_MS)) {
+      throw new HttpError(409, "Time's up! This question is locked.");
+    }
+    if (!team.answers) team.answers = {};
+    if (team.answers[cur.id] !== undefined) {
+      return send(res, 200, { ok: true, already: true, state: teamStatePayload(room, team) });
+    }
+    const limitMs = getQuestionTimeMs(room);
+    const responseMs = Math.max(0, Math.min(limitMs, now - (room.questionStartedAt || now)));
+    team.answers[cur.id] = {
+      optionIndex,
+      text: cur.options ? cur.options[optionIndex] : '',
+      answeredAt: now,
+      responseMs,
+    };
+    const justLocked = refresh(room);
     save();
-    return send(res, 200, { ok: true });
+    broadcast(room.code, justLocked ? 'locked' : 'answered');
+    return send(res, 200, { ok: true, state: teamStatePayload(room, team) });
   }
 
-  // Admin
+  // Admin: login
   if (method === 'POST' && p === '/api/admin/login') {
     const b = await readBody(req);
     if (!safeEqual(b.password || '', ADMIN_PASSWORD)) {
-      await new Promise((r) => setTimeout(r, 600));
-      throw new HttpError(401, 'Wrong password.');
+      await new Promise((r) => setTimeout(r, 500));
+      throw new HttpError(401, 'Wrong admin password.');
     }
     const token = rid(24);
     adminTokens.set(token, Date.now() + ADMIN_TTL);
     return send(res, 200, { token });
   }
 
+  // Admin: authenticated routes
   if (p.startsWith('/api/admin/')) {
     requireAdmin(req);
 
@@ -313,62 +601,225 @@ async function handleApi(req, res, url) {
       const list = Object.values(state.rooms).sort((a, b) => b.createdAt - a.createdAt).map(roomSummary);
       return send(res, 200, { rooms: list });
     }
+
     if (method === 'POST' && p === '/api/admin/rooms') {
       const b = await readBody(req);
-      const dur = Math.max(0, Math.min(240, Math.round(Number(b.durationMin) || 0)));
+      const qSec = Math.max(3, Math.min(60, Math.round(Number(b.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC)));
+      const mode = b.mode === 'custom' ? 'custom' : (b.mode === 'rounds' ? 'rounds' : 'default');
+      let roomQs = [];
+      if (mode === 'default') {
+        roomQs = QUESTIONS.map((q, i) => cloneQuestionForRoom(q, i + 1));
+      } else if (mode === 'rounds' && Array.isArray(b.selectedRounds) && b.selectedRounds.length) {
+        const chosen = new Set(b.selectedRounds.map(Number));
+        roomQs = QUESTIONS.filter((q) => chosen.has(q.round)).map((q, i) => cloneQuestionForRoom(q, i + 1));
+      } else if (mode === 'custom') {
+        roomQs = [];
+      } else {
+        roomQs = QUESTIONS.map((q, i) => cloneQuestionForRoom(q, i + 1));
+      }
+
       const code = newCode();
-      const room = { code, name: String(b.name || '').trim().slice(0, 60), status: 'lobby', durationMin: dur, createdAt: Date.now(), teams: [] };
+      const room = {
+        code,
+        name: String(b.name || '').trim().slice(0, 60),
+        status: 'lobby',
+        questionTimeSec: qSec,
+        currentIndex: -1,
+        questionPhase: 'idle',
+        questionStartedAt: null,
+        questionDeadline: null,
+        questions: roomQs,
+        createdAt: Date.now(),
+        teams: [],
+      };
       state.rooms[code] = room;
       save();
       return send(res, 200, { code });
     }
-    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})(?:\/(start|end|override))?$/))) {
+
+    // Question CRUD inside a room
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/questions(?:\/([a-zA-Z0-9_-]+))?$/))) {
       const room = state.rooms[m[1]];
       if (!room) throw new HttpError(404, 'Quiz not found');
-      refresh(room);
+      if (!Array.isArray(room.questions)) {
+        room.questions = QUESTIONS.map((q, i) => cloneQuestionForRoom(q, i + 1));
+      }
+      const qid = m[2];
+
+      if (method === 'POST' && !qid) {
+        const b = await readBody(req);
+        const valid = validateMcq(b);
+        const newQ = {
+          id: 'cq_' + rid(4),
+          number: room.questions.length + 1,
+          round: 99,
+          roundName: valid.roundName,
+          q: valid.q,
+          options: valid.options,
+          correctIndex: valid.correctIndex,
+          answer: valid.answer,
+          isCustom: true,
+        };
+        room.questions.push(newQ);
+        renumberQuestions(room);
+        save();
+        broadcast(room.code, 'questions_updated');
+        return send(res, 200, { ok: true, question: newQ });
+      }
+
+      if (method === 'PUT' && qid) {
+        const idx = room.questions.findIndex((q) => q.id === qid);
+        if (idx === -1) throw new HttpError(404, 'Question not found');
+        const b = await readBody(req);
+        const valid = validateMcq(b);
+        room.questions[idx] = {
+          ...room.questions[idx],
+          q: valid.q,
+          options: valid.options,
+          correctIndex: valid.correctIndex,
+          answer: valid.answer,
+          roundName: valid.roundName,
+          isCustom: true,
+        };
+        save();
+        broadcast(room.code, 'questions_updated');
+        return send(res, 200, { ok: true });
+      }
+
+      if (method === 'DELETE' && qid) {
+        const idx = room.questions.findIndex((q) => q.id === qid);
+        if (idx === -1) throw new HttpError(404, 'Question not found');
+        if (room.status === 'running' && idx === room.currentIndex) {
+          throw new HttpError(409, 'Move to another question before deleting the active one.');
+        }
+        room.questions.splice(idx, 1);
+        renumberQuestions(room);
+        if (room.status === 'running' && idx < room.currentIndex) room.currentIndex--;
+        save();
+        broadcast(room.code, 'questions_updated');
+        return send(res, 200, { ok: true });
+      }
+    }
+
+    // Room control endpoints
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})(?:\/(start|next|prev|jump|reveal|restart-timer|end|override))?$/))) {
+      const room = state.rooms[m[1]];
+      if (!room) throw new HttpError(404, 'Quiz not found');
+      if (refresh(room)) broadcast(room.code, 'locked');
       const action = m[2];
+
       if (method === 'GET' && !action) return send(res, 200, adminDetail(room));
+
       if (method === 'DELETE' && !action) {
+        clearLockTimer(room.code);
         delete state.rooms[room.code];
         save();
+        broadcast(room.code, 'deleted');
         return send(res, 200, { ok: true });
       }
+
       if (method === 'POST' && action === 'start') {
-        if (room.status !== 'lobby') throw new HttpError(409, 'Already started.');
+        if (room.status !== 'lobby') throw new HttpError(409, 'Quiz already started.');
         if (room.teams.length !== 2) throw new HttpError(409, 'Wait until both teams have joined.');
-        room.status = 'running';
+        if (!roomQuestions(room).length) throw new HttpError(400, 'Add at least one question before starting.');
         room.startedAt = Date.now();
-        save();
+        launchQuestion(room, 0);
         return send(res, 200, { ok: true });
       }
+
+      if (method === 'POST' && action === 'next') {
+        if (room.status !== 'running') throw new HttpError(409, 'Quiz is not running.');
+        const qs = roomQuestions(room);
+        if (room.currentIndex + 1 >= qs.length) {
+          room.status = 'finished';
+          room.questionPhase = 'review';
+          room.finishedAt = Date.now();
+          clearLockTimer(room.code);
+          save();
+          broadcast(room.code, 'finished');
+          return send(res, 200, { ok: true, finished: true });
+        }
+        launchQuestion(room, room.currentIndex + 1);
+        return send(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && action === 'prev') {
+        if (room.status !== 'running') throw new HttpError(409, 'Quiz is not running.');
+        if (room.currentIndex <= 0) throw new HttpError(409, 'Already on the first question.');
+        room.currentIndex--;
+        room.questionPhase = 'review';
+        room.questionDeadline = null;
+        clearLockTimer(room.code);
+        save();
+        broadcast(room.code, 'question');
+        return send(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && action === 'jump') {
+        if (room.status !== 'running') throw new HttpError(409, 'Quiz is not running.');
+        const b = await readBody(req);
+        const idx = Number(b.index);
+        const qs = roomQuestions(room);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= qs.length) throw new HttpError(400, 'Invalid question number.');
+        launchQuestion(room, idx);
+        return send(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && action === 'reveal') {
+        if (room.status !== 'running') throw new HttpError(409, 'Quiz is not running.');
+        room.questionPhase = 'review';
+        room.lockedAt = Date.now();
+        clearLockTimer(room.code);
+        save();
+        broadcast(room.code, 'locked');
+        return send(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && action === 'restart-timer') {
+        if (room.status !== 'running') throw new HttpError(409, 'Quiz is not running.');
+        const b = await readBody(req);
+        launchQuestion(room, room.currentIndex, { clearAnswers: !!b.clearAnswers });
+        return send(res, 200, { ok: true });
+      }
+
       if (method === 'POST' && action === 'end') {
-        if (room.status !== 'running') throw new HttpError(409, 'The quiz is not running.');
-        const now = Date.now();
-        room.teams.forEach((t) => { if (!t.submittedAt) { t.submittedAt = now; t.autoSubmitted = true; } });
+        if (room.status !== 'running') throw new HttpError(409, 'Quiz is not running.');
         room.status = 'finished';
-        room.finishedAt = now;
+        room.questionPhase = 'review';
+        room.finishedAt = Date.now();
+        clearLockTimer(room.code);
         save();
+        broadcast(room.code, 'finished');
         return send(res, 200, { ok: true });
       }
+
       if (method === 'POST' && action === 'override') {
         const b = await readBody(req);
         const team = room.teams.find((t) => t.id === b.teamId);
-        if (!team || !QUESTIONS.some((q) => q.id === b.questionId)) throw new HttpError(400, 'Unknown team or question');
+        const qs = roomQuestions(room);
+        if (!team || !qs.some((q) => q.id === b.questionId)) throw new HttpError(400, 'Unknown team or question');
         if (!team.overrides) team.overrides = {};
         if (typeof b.correct === 'boolean') team.overrides[b.questionId] = b.correct;
         else delete team.overrides[b.questionId];
         save();
+        broadcast(room.code, 'override');
         return send(res, 200, { ok: true });
       }
     }
   }
+
   throw new HttpError(404, 'Not found');
 }
 
 // ---------- static files ----------
 const MIME = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json',
 };
 function serveStatic(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
@@ -401,4 +852,4 @@ if (require.main === module) {
     if (ADMIN_PASSWORD === 'admin123') console.log('Admin password is the default "admin123". Set ADMIN_PASSWORD to change it.');
   });
 }
-module.exports = { server, isCorrect, QUESTIONS };
+module.exports = { server, QUESTIONS };
