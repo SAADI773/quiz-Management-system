@@ -1,108 +1,51 @@
-# Quiz Competition
+# QuizArena — Live Two-Team Quiz Competition
 
-A two-team general knowledge quiz website. The admin creates a quiz and gets a join code. Two teams join with that code, answer 50 questions across five rounds, and submit. The admin sees both scores and every answer, marked against the answer key.
+A real-time two-team quiz web app with a sleek landing page, passcode join dashboard, admin-paced **7-second, 4-option MCQ** rounds, live Server-Sent Events (SSE) sync, a hidden admin portal, and **Supabase Postgres** persistence.
 
-No database, no build step, no dependencies. Just Node.js.
+Zero npm dependencies (runs on Node.js 18+).
 
-## Features
+## Local Setup
 
-- **Join by code.** The admin gets a 6-character code. Exactly two teams can join with it.
-- **Admin-controlled start.** The quiz begins for both teams at the same moment, when the admin presses Start.
-- **50 questions in 5 rounds.** World General Knowledge, Science and Technology, Pakistan General Knowledge, History and Literature, and Sports, Organisations and Miscellaneous.
-- **Autosave.** Answers save while teams type, so a page refresh loses nothing.
-- **Optional timer.** Set a time limit per quiz. Answers submit automatically when time runs out.
-- **Automatic marking.** Typed answers are checked against the answer key, ignoring capitals, punctuation and a leading "the".
-- **Admin scoreboard.** Scores out of 50, the winner, round-by-round totals, and every answer next to the correct one.
-- **Manual override.** The admin can click any mark to change it, for example for a correct answer spelled in an unexpected way.
-- **Answers stay private.** The server never sends the answer key to teams, and teams never see their marks.
-- **Works on phones.** The team screens are built for small screens.
+1. Copy `.env.example` to `.env` and fill in your values:
+   - `ADMIN_ROUTE` — secret URL path for the host console (e.g. `my-secret-console`)
+   - `ADMIN_EMAIL` & `ADMIN_PASSWORD` — host login credentials
+   - `SUPABASE_URL` & `SUPABASE_SERVICE_ROLE_KEY` — from Supabase **Project Settings → API Keys**
+2. Apply `supabase/schema.sql` in the Supabase SQL Editor (creates `quiz_rooms`, `quiz_questions`, `quiz_teams`, `quiz_answers` with RLS enabled).
+3. Start the server:
+   ```bash
+   node server.js
+   ```
+   - Public site (players only): `http://localhost:3000`
+   - Hidden host console: `http://localhost:3000/<ADMIN_ROUTE>`
 
-## Quick start
+If Supabase env vars are omitted, the server automatically falls back to local `data/state.json`.
 
-Requires [Node.js](https://nodejs.org) 18 or newer.
+## Deploy to Render (Free Tier + Supabase)
 
-```bash
-git clone <your-repo-url>
-cd quiz-competition
-node server.js
-```
+1. Push your code to GitHub (this repo includes `render.yaml`).
+2. Go to [render.com](https://render.com) → **New +** → **Web Service** (or **Blueprint** to auto-read `render.yaml`).
+3. Connect `SAADI773/quiz-Management-system` and select branch `test_project` (or `main` once merged).
+4. Set:
+   - **Build Command:** `npm install --omit=dev` (or leave blank — zero dependencies)
+   - **Start Command:** `node server.js`
+   - **Health Check Path:** `/api/health`
+5. Add these **Environment Variables** in Render:
+   - `ADMIN_ROUTE`
+   - `ADMIN_EMAIL`
+   - `ADMIN_PASSWORD`
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_ROLE_KEY`
+   - `SUPABASE_USE_AUTH` = `false`
+6. Click **Deploy Web Service**.
 
-Open <http://localhost:3000>.
+## Deploy to Railway (Alternative)
 
-Admin page: <http://localhost:3000/#admin>. The default password is `admin123`.
+1. Go to [railway.com](https://railway.com) → **New Project** → **Deploy from GitHub Repo**.
+2. Select `SAADI773/quiz-Management-system` (branch `test_project`). Railway automatically detects `railway.json` and runs `node server.js` with `/api/health`.
+3. Add the same environment variables listed above under **Variables**.
 
-### Set your own admin password
+## Security Notes
 
-```bash
-# Mac / Linux
-ADMIN_PASSWORD=yourpassword node server.js
-
-# Windows (Command Prompt)
-set ADMIN_PASSWORD=yourpassword && node server.js
-```
-
-### Run it in a room on the same Wi-Fi
-
-Start the server on the admin's laptop and find its local IP address, for example `192.168.1.20`. Each team opens `http://192.168.1.20:3000` on their own device and enters the code.
-
-## How a competition runs
-
-1. The admin opens `/#admin`, signs in, and chooses **Create quiz and get code**. The time limit is in minutes, and 0 means no limit.
-2. Each team opens the home page, enters the code and picks a team name.
-3. When both teams have joined, the admin presses **Start quiz**.
-4. Teams answer and press **Submit**. If a time limit is set, answers submit automatically when it ends.
-5. The admin reviews the scoreboard and the answer tables, and overrides any marks if needed.
-
-The admin can also press **End quiz now** to close a running quiz. Answers saved so far are marked.
-
-## Settings
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `PORT` | `3000` | Port the server listens on |
-| `ADMIN_PASSWORD` | `admin123` | Password for the admin page |
-| `DATA_DIR` | `./data` | Folder where quiz data is saved (`state.json`) |
-
-## Changing the questions
-
-Edit `questions.json`. Each question looks like this:
-
-```json
-{
-  "q": "Which country is known as the Land of the Rising Sun?",
-  "answer": "Japan",
-  "accept": ["japan"]
-}
-```
-
-- `q` is the question text.
-- `answer` is what the admin sees as the correct answer.
-- `accept` lists the answers that count as correct. An answer is correct if it equals a variant or contains it as whole words.
-- Start a variant with `=` to require an exact match. This suits short answers such as `=au`.
-
-To add or remove rounds, edit the `rounds` list. The total score adjusts automatically.
-
-## Project structure
-
-```
-quiz-competition/
-├── server.js          Server: join codes, teams, marking, admin API
-├── questions.json     Questions, correct answers and accepted variants
-├── package.json
-└── public/
-    ├── index.html     Page shell
-    ├── app.js         Team and admin screens
-    └── style.css      Styles
-```
-
-## Deploying online
-
-Any Node.js host works, such as Render, Railway or Fly.io. Use `node server.js` as the start command and set `ADMIN_PASSWORD`. The server reads the `PORT` variable that the host provides.
-
-Quiz data is saved to disk. On hosts with a temporary disk, data is lost when the server restarts, so run the whole competition in one sitting or attach a persistent disk and point `DATA_DIR` at it.
-
-## Good to know
-
-- Data lives on the server, not in the browser, so the admin and both teams can use different devices.
-- If a team clears its browser data after joining, it cannot rejoin that quiz. The admin can delete the quiz and create a new code.
-- Change the default admin password before running a real event.
+- Never commit `.env` or `data/state.json` (both are in `.gitignore`).
+- Keep `SUPABASE_SERVICE_ROLE_KEY` strictly on the server (Render/Railway env vars); it is never sent to browsers.
+- All 4 Supabase tables have RLS enabled with `anon` and `authenticated` access revoked.
