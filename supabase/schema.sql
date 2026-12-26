@@ -1,5 +1,10 @@
--- QuizArena Supabase Database Schema
+-- QuizArena Supabase Database Schema v2
 -- Run this in Supabase Dashboard -> SQL Editor -> New Query
+-- Safe to run multiple times (all statements use IF NOT EXISTS / ADD COLUMN IF NOT EXISTS)
+
+-- ============================================================
+-- CORE QUIZ TABLES
+-- ============================================================
 
 create table if not exists public.quiz_rooms (
   code text primary key,
@@ -14,7 +19,16 @@ create table if not exists public.quiz_rooms (
   created_at bigint not null,
   started_at bigint,
   finished_at bigint,
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  expected_teams jsonb not null default '[]'::jsonb,
+  code_expires_at bigint,
+  -- Per-room timing overrides: { "q1": 10, "q2": 15 } (questionId -> seconds)
+  question_time_overrides jsonb not null default '{}'::jsonb,
+  -- Viewer access: 'public' (anyone can watch) or 'code' (requires viewer_code)
+  viewer_access text not null default 'public' check (viewer_access in ('public', 'code')),
+  viewer_code text,
+  -- Soft-delete / archive flag
+  archived boolean not null default false
 );
 
 create table if not exists public.quiz_questions (
@@ -28,6 +42,8 @@ create table if not exists public.quiz_questions (
   correct_index integer not null check (correct_index between 0 and 3),
   answer text not null,
   is_custom boolean not null default false,
+  -- Per-question timer override in seconds (null = use room default)
+  time_override_sec integer check (time_override_sec is null or (time_override_sec between 3 and 300)),
   primary key (room_code, id)
 );
 
@@ -60,22 +76,75 @@ create table if not exists public.quiz_answers (
 create index if not exists idx_quiz_answers_room
   on public.quiz_answers (room_code);
 
--- Enable Row Level Security (server accesses via service_role key; public anon clients blocked)
-alter table public.quiz_rooms enable row level security;
-alter table public.quiz_questions enable row level security;
-alter table public.quiz_teams enable row level security;
-alter table public.quiz_answers enable row level security;
+-- ============================================================
+-- VIEWERS / SPECTATORS TABLE
+-- Tracks everyone who is currently watching or has watched a room.
+-- ============================================================
 
--- Defense in depth: only server-side service_role key may access these tables
-revoke all on table public.quiz_rooms from anon, authenticated;
-revoke all on table public.quiz_questions from anon, authenticated;
-revoke all on table public.quiz_teams from anon, authenticated;
-revoke all on table public.quiz_answers from anon, authenticated;
+create table if not exists public.quiz_viewers (
+  id text primary key,                      -- random hex id
+  room_code text not null references public.quiz_rooms(code) on delete cascade,
+  display_name text not null default 'Anonymous',
+  token text not null unique,               -- session token for SSE auth
+  joined_at bigint not null,
+  last_seen_at bigint not null,
+  ip_hash text,                             -- sha256(ip) for unique-viewer counting, no PII stored
+  user_agent_hint text                      -- browser hint, truncated to 80 chars
+);
 
--- Event scheduling, 1-minute expiring pre-registered codes, and user team registration requests
-alter table public.quiz_rooms
-  add column if not exists expected_teams jsonb not null default '[]'::jsonb,
-  add column if not exists code_expires_at bigint;
+create index if not exists idx_quiz_viewers_room
+  on public.quiz_viewers (room_code, last_seen_at desc);
+
+create index if not exists idx_quiz_viewers_token
+  on public.quiz_viewers (token);
+
+-- ============================================================
+-- ADMIN SESSIONS TABLE
+-- Persists admin tokens in Supabase so a server restart doesn't
+-- invalidate active admin sessions.
+-- ============================================================
+
+create table if not exists public.quiz_admin_sessions (
+  token text primary key,
+  email text not null,
+  created_at bigint not null,
+  expires_at bigint not null,
+  last_used_at bigint not null,
+  ip_hash text
+);
+
+create index if not exists idx_quiz_admin_sessions_expires
+  on public.quiz_admin_sessions (expires_at);
+
+-- ============================================================
+-- QUESTION BANK TABLE
+-- A reusable pool of MCQ questions separate from any room.
+-- Admin can import from bank into a room, or use in future rooms.
+-- ============================================================
+
+create table if not exists public.quiz_question_bank (
+  id text primary key,                    -- 'bank_xxxxxxxx'
+  round_name text not null default 'General',
+  q text not null,
+  options jsonb not null,                 -- array of 4 strings
+  correct_index integer not null check (correct_index between 0 and 3),
+  answer text not null,
+  tags text[] not null default '{}',      -- free-form tag array for filtering
+  difficulty text not null default 'medium' check (difficulty in ('easy', 'medium', 'hard')),
+  source text not null default 'manual',  -- 'manual' | 'json_import' | 'questions_json'
+  created_at bigint not null,
+  updated_at bigint not null default extract(epoch from now()) * 1000
+);
+
+create index if not exists idx_quiz_bank_round
+  on public.quiz_question_bank (round_name);
+
+create index if not exists idx_quiz_bank_difficulty
+  on public.quiz_question_bank (difficulty);
+
+-- ============================================================
+-- REGISTRATIONS TABLE
+-- ============================================================
 
 create table if not exists public.quiz_registrations (
   id text primary key,
@@ -84,14 +153,17 @@ create table if not exists public.quiz_registrations (
   contact text not null,
   note text not null default '',
   status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
-  created_at bigint not null
+  created_at bigint not null,
+  -- Admin notes / reason for rejection
+  admin_note text not null default ''
 );
 
 create index if not exists idx_quiz_registrations_status
   on public.quiz_registrations (status, created_at desc);
 
-alter table public.quiz_registrations enable row level security;
-revoke all on table public.quiz_registrations from anon, authenticated;
+-- ============================================================
+-- SETTINGS TABLE
+-- ============================================================
 
 create table if not exists public.quiz_settings (
   key text primary key,
@@ -99,5 +171,41 @@ create table if not exists public.quiz_settings (
   updated_at timestamptz not null default now()
 );
 
+-- ============================================================
+-- ROW LEVEL SECURITY
+-- All tables are locked down — only service_role key (server) can access.
+-- ============================================================
+
+alter table public.quiz_rooms enable row level security;
+alter table public.quiz_questions enable row level security;
+alter table public.quiz_teams enable row level security;
+alter table public.quiz_answers enable row level security;
+alter table public.quiz_viewers enable row level security;
+alter table public.quiz_admin_sessions enable row level security;
+alter table public.quiz_question_bank enable row level security;
+alter table public.quiz_registrations enable row level security;
 alter table public.quiz_settings enable row level security;
+
+revoke all on table public.quiz_rooms from anon, authenticated;
+revoke all on table public.quiz_questions from anon, authenticated;
+revoke all on table public.quiz_teams from anon, authenticated;
+revoke all on table public.quiz_answers from anon, authenticated;
+revoke all on table public.quiz_viewers from anon, authenticated;
+revoke all on table public.quiz_admin_sessions from anon, authenticated;
+revoke all on table public.quiz_question_bank from anon, authenticated;
+revoke all on table public.quiz_registrations from anon, authenticated;
 revoke all on table public.quiz_settings from anon, authenticated;
+
+-- ============================================================
+-- CLEANUP FUNCTION
+-- Call periodically to prune stale viewer records (> 2 hrs old)
+-- and expired admin sessions.
+-- ============================================================
+
+create or replace function public.cleanup_stale_records()
+returns void language sql security definer as $$
+  delete from public.quiz_viewers
+    where last_seen_at < (extract(epoch from now()) * 1000)::bigint - 7200000;
+  delete from public.quiz_admin_sessions
+    where expires_at < (extract(epoch from now()) * 1000)::bigint;
+$$;

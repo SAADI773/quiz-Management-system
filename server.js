@@ -1,13 +1,21 @@
 'use strict';
-// QuizArena server — live admin-paced 7s MCQ quiz with hidden admin route,
-// email/password admin auth, SSE real-time sync, and Supabase Postgres persistence.
-// Zero dependencies: run with `node server.js`.
+// QuizArena server v2 — admin-paced 7s MCQ quiz with:
+//   • Hardened secret admin route (env-configurable)
+//   • Persistent admin sessions (Supabase-backed, in-memory fallback)
+//   • DB availability panel with per-table health check
+//   • Viewer / spectator role (SSE + in-memory tracking)
+//   • Question bank CRUD (admin-managed pool, importable into rooms)
+//   • Per-question timer overrides
+//   • Bulk question import (JSON array upload)
+//   • User / team / viewer management routes
+//   • Registration admin notes
+//   • Zero external dependencies — run with `node server.js`
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-// ---------- zero-dependency .env loader ----------
+// ---------- .env loader ----------
 (function loadEnv() {
   const envPath = path.join(__dirname, '.env');
   if (!fs.existsSync(envPath)) return;
@@ -33,29 +41,31 @@ const crypto = require('crypto');
 const supabase = require('./supabase');
 
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const ADMIN_EMAIL    = String(process.env.ADMIN_EMAIL    || '').trim().toLowerCase();
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
-const ADMIN_ROUTE = String(process.env.ADMIN_ROUTE || 'saad-console-94k7').trim().replace(/^\/+|\/+$/g, '');
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const ANSWER_GRACE_MS = 1200;
-const MAX_ANSWER_LEN = 300;
-const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+// Secret route: set ADMIN_ROUTE in .env — keep it unguessable.
+const ADMIN_ROUTE    = String(process.env.ADMIN_ROUTE    || 'saad-console-94k7').trim().replace(/^\/+|\/+$/g, '');
+const DATA_DIR       = process.env.DATA_DIR || path.join(__dirname, 'data');
+const STATE_FILE     = path.join(DATA_DIR, 'state.json');
+const BANK_FILE      = path.join(DATA_DIR, 'question_bank.json');
+const PUBLIC_DIR     = path.join(__dirname, 'public');
 
-// ---------- default question bank ----------
+const ANSWER_GRACE_MS  = 1200;
+const MAX_ANSWER_LEN   = 300;
+const CODE_CHARS       = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CODE_EXPIRY_MS   = 60 * 1000;         // 1-minute team join window
+const ADMIN_TTL        = 12 * 3600 * 1000;  // 12-hour admin session
+const VIEWER_TTL_MS    = 2 * 3600 * 1000;   // 2-hour viewer inactivity prune
+const DEFAULT_QUESTION_TIME_SEC_FALLBACK = 7;
+
+// ---------- question bank (default questions.json + local bank) ----------
 const quizFile = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
-const DEFAULT_QUESTION_TIME_SEC = Number(quizFile.defaultQuestionTimeSec) || 7;
+const DEFAULT_QUESTION_TIME_SEC = Number(quizFile.defaultQuestionTimeSec) || DEFAULT_QUESTION_TIME_SEC_FALLBACK;
 const QUESTIONS = [];
 const ROUNDS = [];
 
 quizFile.rounds.forEach((round, ri) => {
-  ROUNDS.push({
-    index: ri,
-    name: round.name,
-    description: round.description || '',
-    total: round.questions.length,
-  });
+  ROUNDS.push({ index: ri, name: round.name, description: round.description || '', total: round.questions.length });
   round.questions.forEach((q) => {
     const options = Array.isArray(q.options) && q.options.length === 4 ? q.options.map(String) : null;
     const correctIndex = options && Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < 4 ? q.correctIndex : 0;
@@ -74,47 +84,31 @@ quizFile.rounds.forEach((round, ri) => {
   });
 });
 
-function cloneQuestionForRoom(q, number) {
-  return {
-    id: q.id,
-    number,
-    round: q.round || 0,
-    roundName: q.roundName || 'Admin Questions',
-    q: q.q,
-    answer: q.options ? q.options[q.correctIndex] : q.answer,
-    options: q.options ? [...q.options] : null,
-    correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
-    isCustom: !!q.isCustom,
-  };
+// ---------- question bank (admin-managed, persisted separately) ----------
+let questionBank = [];
+try {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(BANK_FILE)) {
+    questionBank = JSON.parse(fs.readFileSync(BANK_FILE, 'utf8')) || [];
+  }
+} catch (e) {
+  console.error('Could not read question bank:', e.message);
 }
 
-function roomQuestions(room) {
-  return Array.isArray(room.questions) && room.questions.length ? room.questions : QUESTIONS;
+function saveBank() {
+  try {
+    const tmp = BANK_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(questionBank));
+    fs.renameSync(tmp, BANK_FILE);
+  } catch (e) {
+    console.error('Bank save failed:', e.message);
+  }
 }
 
-function renumberQuestions(room) {
-  if (!Array.isArray(room.questions)) return;
-  room.questions.forEach((q, i) => { q.number = i + 1; });
-}
-
-function roundsFor(qs) {
-  const map = new Map();
-  qs.forEach((q) => {
-    const key = q.roundName || 'Admin Questions';
-    if (!map.has(key)) map.set(key, { name: key, total: 0 });
-    map.get(key).total++;
-  });
-  return Array.from(map.values());
-}
-
+// ---------- helpers ----------
 function normalize(s) {
-  return String(s)
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/(\d),(\d)/g, '$1$2')
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9 ]/g, ' ').replace(/,(?=\d)/g, '').replace(/\s+/g, ' ').trim()
     .replace(/^(the|a|an) /, '');
 }
 function normalizeRule(r) {
@@ -133,11 +127,49 @@ function isCorrectLegacy(given, question) {
   });
 }
 
-const DEFAULT_EVENT_START = String(process.env.EVENT_START_AT || '2026-12-28T10:00:00+05:00').trim();
-const CODE_EXPIRY_MS = 60 * 1000; // 1 minute to register pre-registered team code
+function cloneQuestionForRoom(q, number) {
+  return {
+    id: q.id,
+    number,
+    round: q.round || 0,
+    roundName: q.roundName || 'Admin Questions',
+    q: q.q,
+    answer: q.options ? q.options[q.correctIndex] : q.answer,
+    options: q.options ? [...q.options] : null,
+    correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
+    isCustom: !!q.isCustom,
+    timeOverrideSec: q.timeOverrideSec || null,
+  };
+}
+function roomQuestions(room) {
+  return Array.isArray(room.questions) && room.questions.length ? room.questions : QUESTIONS;
+}
+function renumberQuestions(room) {
+  if (!Array.isArray(room.questions)) return;
+  room.questions.forEach((q, i) => { q.number = i + 1; });
+}
+function roundsFor(qs) {
+  const seen = new Map();
+  for (const q of qs) {
+    const rn = q.roundName || 'Admin Questions';
+    if (!seen.has(rn)) seen.set(rn, { name: rn, total: 0 });
+    seen.get(rn).total++;
+  }
+  return [...seen.values()];
+}
 
-// ---------- state (local JSON + Supabase sync) ----------
-let state = { rooms: {}, registrations: [], eventConfig: { startAt: DEFAULT_EVENT_START, forceUnlock: false } };
+// ---------- event config ----------
+const DEFAULT_EVENT_START = String(process.env.EVENT_START_AT || '2026-12-28T10:00:00+05:00').trim();
+
+// ---------- in-memory state ----------
+let state = {
+  rooms: {},
+  registrations: [],
+  eventConfig: { startAt: DEFAULT_EVENT_START, forceUnlock: false },
+};
+// In-memory viewer tracking: roomCode -> Map<viewerToken, viewerObj>
+const viewerSessions = new Map();
+
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (fs.existsSync(STATE_FILE)) {
@@ -158,13 +190,7 @@ function getEventStatus() {
   const forceUnlock = !!(state.eventConfig && state.eventConfig.forceUnlock);
   const now = Date.now();
   const unlocked = forceUnlock || (Number.isFinite(startMs) && now >= startMs);
-  return {
-    startAt,
-    startMs: Number.isFinite(startMs) ? startMs : null,
-    forceUnlock,
-    unlocked,
-    serverNow: now,
-  };
+  return { startAt, startMs: Number.isFinite(startMs) ? startMs : null, forceUnlock, unlocked, serverNow: now };
 }
 
 let supabaseLastStatus = null;
@@ -192,23 +218,44 @@ function save(roomCode) {
       for (const code of codes) {
         const room = state.rooms[code];
         if (!room) continue;
-        try {
-          await supabase.syncRoomToSupabase(room);
-        } catch (e) {
-          console.error(`Supabase sync failed for ${code}:`, e.message);
-        }
+        try { await supabase.syncRoomToSupabase(room); }
+        catch (e) { console.error(`Supabase sync failed for ${code}:`, e.message); }
       }
     }
   }, 180);
 }
 
+// ---------- admin token store (in-memory + Supabase-backed) ----------
+// Map<token, { exp, email }>
+const adminTokens = new Map();
+
+function getAdminSession(token) {
+  if (!token) return null;
+  const s = adminTokens.get(token);
+  if (!s) return null;
+  if (s.exp < Date.now()) { adminTokens.delete(token); return null; }
+  return s;
+}
+
 async function initSupabase() {
   supabaseLastStatus = await supabase.checkConnection();
+
+  // Restore admin sessions from Supabase on startup
   if (supabaseLastStatus.connected) {
+    try {
+      const sessions = await supabase.loadAdminSessions();
+      for (const s of sessions) {
+        adminTokens.set(s.token, { exp: s.expires_at, email: s.email });
+      }
+      console.log(`Restored ${sessions.length} admin session(s) from Supabase.`);
+    } catch (e) {
+      console.error('Could not restore admin sessions:', e.message);
+    }
+
+    // Load room state
     try {
       const remote = await supabase.loadStateFromSupabase();
       if (remote && remote.rooms && Object.keys(remote.rooms).length) {
-        // Merge remote rooms into state (remote wins on conflict)
         state.rooms = { ...state.rooms, ...remote.rooms };
         persistLocal();
         Object.values(state.rooms).forEach((room) => {
@@ -226,27 +273,40 @@ async function initSupabase() {
     } catch (e) {
       console.error('Supabase initial load failed:', e.message);
     }
+
+    // Seed question bank from questions.json if bank is empty and seeding is enabled
+    if (String(process.env.SUPABASE_SEED_BANK || '').toLowerCase() === 'true') {
+      try {
+        const seeded = await supabase.seedBankFromQuestions(QUESTIONS);
+        if (seeded > 0) console.log(`Seeded ${seeded} questions into Supabase question bank.`);
+      } catch (e) {
+        console.error('Bank seed failed:', e.message);
+      }
+    }
+
+    // Prune stale sessions and viewers
+    supabase.pruneAdminSessions().catch(() => {});
   } else if (supabase.configured) {
-    console.log('Supabase configured but unavailable (using local JSON fallback):', supabaseLastStatus.message);
+    console.log('Supabase configured but unavailable (local JSON fallback):', supabaseLastStatus.message);
   } else {
-    console.log('Supabase not configured yet — using local data/state.json. Fill .env to connect.');
+    console.log('Supabase not configured — using local data/state.json. Fill .env to connect.');
   }
 }
 
-// ---------- real-time SSE broadcast & auto-lock timers ----------
-const sseClients = new Map();
-const lockTimers = new Map();
+// ---------- SSE ----------
+const sseClients = new Map(); // roomCode -> Set<{ res, role }>
 
-function broadcast(code, type = 'update') {
+function broadcast(code, type = 'update', extra = {}) {
   const set = sseClients.get(code);
   if (!set || !set.size) return;
-  const payload = `data: ${JSON.stringify({ type, ts: Date.now() })}\n\n`;
-  for (const res of set) {
-    try { res.write(payload); } catch { set.delete(res); }
+  const payload = `data: ${JSON.stringify({ type, ts: Date.now(), ...extra })}\n\n`;
+  for (const client of set) {
+    try { client.res.write(payload); }
+    catch { set.delete(client); }
   }
 }
 
-function addSseClient(code, res) {
+function addSseClient(code, res, role = 'team') {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -255,19 +315,20 @@ function addSseClient(code, res) {
   });
   res.write(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
   if (!sseClients.has(code)) sseClients.set(code, new Set());
-  sseClients.get(code).add(res);
+  const client = { res, role };
+  sseClients.get(code).add(client);
   const keepAlive = setInterval(() => {
     try { res.write(': ping\n\n'); } catch { clearInterval(keepAlive); }
   }, 20000);
   res.on('close', () => {
     clearInterval(keepAlive);
     const set = sseClients.get(code);
-    if (set) {
-      set.delete(res);
-      if (!set.size) sseClients.delete(code);
-    }
+    if (set) { set.delete(client); if (!set.size) sseClients.delete(code); }
   });
 }
+
+// ---------- auto-lock timers ----------
+const lockTimers = new Map();
 
 function clearLockTimer(code) {
   const t = lockTimers.get(code);
@@ -289,20 +350,15 @@ Object.values(state.rooms).forEach((room) => {
   if (room.status === 'running' && room.questionPhase === 'active') scheduleLockTimer(room);
 });
 
-const adminTokens = new Map(); // token -> { exp, email }
-const ADMIN_TTL = 12 * 3600 * 1000;
-const rid = (n) => crypto.randomBytes(n).toString('hex');
-
-function newCode() {
-  for (let i = 0; i < 50; i++) {
-    let c = '';
-    for (let j = 0; j < 6; j++) c += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
-    if (!state.rooms[c]) return c;
+// ---------- per-question timer ----------
+function getQuestionTimeMs(room, question) {
+  // Priority: per-question override → room-level override → room default → global default
+  if (question && question.timeOverrideSec) {
+    return Math.max(3, Math.min(300, Number(question.timeOverrideSec))) * 1000;
   }
-  throw new Error('Could not make a code');
-}
-
-function getQuestionTimeMs(room) {
+  if (room.questionTimeOverrides && question && room.questionTimeOverrides[question.id]) {
+    return Math.max(3, Math.min(300, Number(room.questionTimeOverrides[question.id]))) * 1000;
+  }
   const sec = Number(room.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC;
   return Math.max(3, Math.min(60, sec)) * 1000;
 }
@@ -318,15 +374,16 @@ function launchQuestion(room, index, options = {}) {
   const qs = roomQuestions(room);
   if (!qs.length) throw new HttpError(400, 'Add at least one question before starting.');
   const idx = Math.max(0, Math.min(qs.length - 1, index));
+  const q = qs[idx];
   const now = Date.now();
   room.status = 'running';
   room.currentIndex = idx;
   room.questionStartedAt = now;
-  room.questionDeadline = now + getQuestionTimeMs(room);
+  room.questionDeadline = now + getQuestionTimeMs(room, q);
   room.questionPhase = 'active';
   room.lockedAt = null;
   if (options.clearAnswers) {
-    const qid = qs[idx].id;
+    const qid = q.id;
     room.teams.forEach((t) => {
       if (t.answers) delete t.answers[qid];
       if (t.overrides) delete t.overrides[qid];
@@ -343,12 +400,10 @@ function refresh(room) {
   const qs = roomQuestions(room);
   if (!qs.length || room.currentIndex < 0) return false;
   if (room.questionPhase !== 'active') return false;
-
   const cur = currentQuestion(room);
   const now = Date.now();
   const bothAnswered = cur && room.teams.length >= 2 && room.teams.every((t) => t.answers && t.answers[cur.id] !== undefined);
   const expired = room.questionDeadline && now >= room.questionDeadline;
-
   if (bothAnswered || expired) {
     room.questionPhase = 'review';
     room.lockedAt = now;
@@ -359,24 +414,17 @@ function refresh(room) {
   return false;
 }
 
+// ---------- grading ----------
 function grade(room, team) {
   const qs = roomQuestions(room);
+  let score = 0, answered = 0, totalResponseMs = 0, correctResponseMs = 0;
   const results = {};
-  let score = 0;
-  let answered = 0;
-  let totalResponseMs = 0;
-  let correctResponseMs = 0;
-
   for (const q of qs) {
+    let given = '', optionIndex = null, responseMs = null, auto = false;
     const raw = team.answers ? team.answers[q.id] : undefined;
-    let given = '';
-    let optionIndex = null;
-    let responseMs = null;
-    let auto = false;
-
     if (raw && typeof raw === 'object' && Number.isInteger(raw.optionIndex)) {
       optionIndex = raw.optionIndex;
-      given = (q.options && q.options[optionIndex]) ? q.options[optionIndex] : String(raw.text || '');
+      given = q.options ? q.options[raw.optionIndex] : '';
       responseMs = typeof raw.responseMs === 'number' ? raw.responseMs : null;
       auto = optionIndex === q.correctIndex;
       answered++;
@@ -386,30 +434,36 @@ function grade(room, team) {
       auto = isCorrectLegacy(given, q);
       answered++;
     }
-
     const ov = team.overrides && typeof team.overrides[q.id] === 'boolean' ? team.overrides[q.id] : null;
     const correct = ov === null ? auto : ov;
     results[q.id] = { given, optionIndex, responseMs, auto, override: ov, correct };
-    if (correct) {
-      score++;
-      if (responseMs !== null) correctResponseMs += responseMs;
-    }
+    if (correct) { score++; if (responseMs !== null) correctResponseMs += responseMs; }
   }
   return { score, answered, totalResponseMs, correctResponseMs, results };
 }
 
+function fmtSec(ms) {
+  if (!ms) return '0.0s';
+  return (ms / 1000).toFixed(1) + 's';
+}
+
 function sanitizeRoomMeta(room) {
   const qs = roomQuestions(room);
+  const cur = room.status === 'running' ? currentQuestion(room) : null;
   return {
     code: room.code,
     name: room.name,
     status: room.status,
     questionTimeSec: Number(room.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC,
+    questionTimeOverrides: room.questionTimeOverrides || {},
+    viewerAccess: room.viewerAccess || 'public',
     totalQuestions: qs.length,
     currentIndex: typeof room.currentIndex === 'number' ? room.currentIndex : -1,
     questionPhase: room.questionPhase || 'idle',
     questionStartedAt: room.questionStartedAt || null,
     questionDeadline: room.questionDeadline || null,
+    // Per-question time for the current question
+    currentQuestionTimeSec: cur ? Math.round(getQuestionTimeMs(room, cur) / 1000) : null,
     createdAt: room.createdAt,
     startedAt: room.startedAt || null,
     finishedAt: room.finishedAt || null,
@@ -430,12 +484,8 @@ function teamStatePayload(room, team) {
     const g = grade(room, t);
     const curAns = cur && t.answers ? t.answers[cur.id] : undefined;
     return {
-      id: t.id,
-      name: t.name,
-      answeredCurrent: curAns !== undefined,
-      score: g.score,
-      answered: g.answered,
-      correctResponseMs: g.correctResponseMs,
+      id: t.id, name: t.name, answeredCurrent: curAns !== undefined, score: g.score,
+      answered: g.answered, correctResponseMs: g.correctResponseMs,
       pickedCurrent: (isReview && curAns && typeof curAns === 'object') ? curAns.optionIndex : null,
       responseMsCurrent: (curAns && typeof curAns === 'object') ? curAns.responseMs : null,
       correctCurrent: (isReview && curAns && typeof curAns === 'object') ? (curAns.optionIndex === cur.correctIndex) : null,
@@ -443,24 +493,42 @@ function teamStatePayload(room, team) {
   });
 
   const currentQ = cur ? {
-    id: cur.id,
-    number: cur.number,
-    roundName: cur.roundName || 'Admin Questions',
-    q: cur.q,
-    options: cur.options || [cur.answer, '—', '—', '—'],
+    id: cur.id, number: cur.number, roundName: cur.roundName || 'Admin Questions',
+    q: cur.q, options: cur.options || [cur.answer, '—', '—', '—'],
     correctIndex: isReview ? cur.correctIndex : null,
-    myOptionIndex: myPicked,
-    myResponseMs,
+    myOptionIndex: myPicked, myResponseMs,
     myCorrect: isReview && myPicked !== null ? (myPicked === cur.correctIndex) : null,
+    timeSec: Math.round(getQuestionTimeMs(room, cur) / 1000),
   } : null;
 
-  return {
-    room: sanitizeRoomMeta(room),
-    team: { id: team.id, name: team.name },
-    teams: teamStats,
-    currentQuestion: currentQ,
-    title: quizFile.title,
-  };
+  return { room: sanitizeRoomMeta(room), team: { id: team.id, name: team.name }, teams: teamStats, currentQuestion: currentQ, title: quizFile.title };
+}
+
+// Viewer-safe state: same as team state but without team-specific data
+function viewerStatePayload(room) {
+  const cur = room.status === 'running' ? currentQuestion(room) : null;
+  const isReview = room.questionPhase === 'review';
+
+  const teamStats = room.teams.map((t) => {
+    const g = grade(room, t);
+    const curAns = cur && t.answers ? t.answers[cur.id] : undefined;
+    return {
+      id: t.id, name: t.name, answeredCurrent: curAns !== undefined, score: g.score,
+      answered: g.answered,
+      pickedCurrent: (isReview && curAns && typeof curAns === 'object') ? curAns.optionIndex : null,
+      correctCurrent: (isReview && curAns && typeof curAns === 'object') ? (curAns.optionIndex === cur.correctIndex) : null,
+    };
+  });
+
+  const currentQ = cur ? {
+    id: cur.id, number: cur.number, roundName: cur.roundName || 'Admin Questions',
+    q: cur.q, options: cur.options || [],
+    // Viewers only see the correct answer after reveal (review phase)
+    correctIndex: isReview ? cur.correctIndex : null,
+    timeSec: Math.round(getQuestionTimeMs(room, cur) / 1000),
+  } : null;
+
+  return { room: sanitizeRoomMeta(room), teams: teamStats, currentQuestion: currentQ, title: quizFile.title, role: 'viewer' };
 }
 
 function adminDetail(room) {
@@ -470,58 +538,63 @@ function adminDetail(room) {
     const g = grade(room, t);
     const curAns = cur && t.answers ? t.answers[cur.id] : undefined;
     return {
-      id: t.id,
-      name: t.name,
-      answered: g.answered,
-      score: g.score,
-      correctResponseMs: g.correctResponseMs,
-      answeredCurrent: curAns !== undefined,
+      id: t.id, name: t.name, answered: g.answered, score: g.score,
+      correctResponseMs: g.correctResponseMs, answeredCurrent: curAns !== undefined,
       pickedCurrent: (curAns && typeof curAns === 'object') ? curAns.optionIndex : null,
       responseMsCurrent: (curAns && typeof curAns === 'object') ? curAns.responseMs : null,
       results: g.results,
     };
   });
+
+  // Live viewer count for this room
+  const liveViewers = viewerSessions.has(room.code) ? viewerSessions.get(room.code).size : 0;
+
   return {
-    room: sanitizeRoomMeta(room),
-    teams,
+    room: sanitizeRoomMeta(room), teams,
     questions: qs.map((q) => ({
-      id: q.id,
-      number: q.number,
-      roundName: q.roundName || 'Admin Questions',
-      q: q.q,
-      options: q.options || null,
+      id: q.id, number: q.number, roundName: q.roundName || 'Admin Questions',
+      q: q.q, options: q.options || null,
       correctIndex: Number.isInteger(q.correctIndex) ? q.correctIndex : 0,
       answer: q.options ? q.options[q.correctIndex] : q.answer,
       isCustom: !!q.isCustom,
+      timeOverrideSec: q.timeOverrideSec || null,
     })),
-    rounds: roundsFor(qs),
-    total: qs.length,
-    serverNow: Date.now(),
+    rounds: roundsFor(qs), total: qs.length, liveViewers, serverNow: Date.now(),
   };
 }
 
 function roomSummary(room) {
   const qs = roomQuestions(room);
+  const liveViewers = viewerSessions.has(room.code) ? viewerSessions.get(room.code).size : 0;
   return {
-    code: room.code,
-    name: room.name,
-    status: room.status,
+    code: room.code, name: room.name, status: room.status,
     questionTimeSec: Number(room.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC,
     totalQuestions: qs.length,
     currentIndex: typeof room.currentIndex === 'number' ? room.currentIndex : -1,
     createdAt: room.createdAt,
     expectedTeams: Array.isArray(room.expectedTeams) ? room.expectedTeams : [],
     codeExpiresAt: room.codeExpiresAt || null,
+    viewerAccess: room.viewerAccess || 'public',
+    liveViewers,
     teams: room.teams.map((t) => ({ id: t.id, name: t.name })),
   };
 }
 
-// ---------- helpers ----------
+// ---------- HTTP helpers ----------
 function findTeam(token) {
   if (!token) return null;
   for (const room of Object.values(state.rooms)) {
     const team = room.teams.find((t) => t.token === token);
     if (team) return { room, team };
+  }
+  return null;
+}
+
+function findViewer(token) {
+  if (!token) return null;
+  for (const [roomCode, viewers] of viewerSessions) {
+    const v = viewers.get(token);
+    if (v) return { room: state.rooms[roomCode], viewer: v };
   }
   return null;
 }
@@ -540,7 +613,7 @@ function readBody(req) {
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 200000) { reject(new HttpError(413, 'Request too large')); req.destroy(); return; }
+      if (size > 500000) { reject(new HttpError(413, 'Request too large')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -555,14 +628,9 @@ function bearer(req) {
   const h = req.headers.authorization || '';
   return h.startsWith('Bearer ') ? h.slice(7) : '';
 }
-function getAdminSession(t) {
-  const s = adminTokens.get(t);
-  if (!s || s.exp < Date.now()) return null;
-  return s;
-}
 function requireAdmin(req) {
   const s = getAdminSession(bearer(req));
-  if (!s) throw new HttpError(401, 'Admin sign-in needed');
+  if (!s) throw new HttpError(401, 'Admin sign-in required');
   return s;
 }
 function safeEqual(a, b) {
@@ -570,6 +638,12 @@ function safeEqual(a, b) {
   const hb = crypto.createHash('sha256').update(String(b)).digest();
   return crypto.timingSafeEqual(ha, hb);
 }
+function rid(n) { return crypto.randomBytes(n).toString('hex'); }
+function ipHash(req) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || '';
+  return ip ? crypto.createHash('sha256').update(ip).digest('hex').slice(0, 16) : null;
+}
+
 function validateMcq(b) {
   const qText = String(b.q || '').trim().slice(0, 300);
   if (qText.length < 4) throw new HttpError(400, 'Enter a question (at least 4 characters).');
@@ -582,8 +656,39 @@ function validateMcq(b) {
     throw new HttpError(400, 'Select which option (A, B, C, or D) is correct.');
   }
   const roundName = String(b.roundName || 'Admin Questions').trim().slice(0, 60) || 'Admin Questions';
-  return { q: qText, options, correctIndex, answer: options[correctIndex], roundName };
+  const timeOverrideSec = b.timeOverrideSec ? Math.max(3, Math.min(300, Number(b.timeOverrideSec))) : null;
+  return { q: qText, options, correctIndex, answer: options[correctIndex], roundName, timeOverrideSec };
 }
+
+function newCode() {
+  for (let i = 0; i < 50; i++) {
+    let c = '';
+    for (let j = 0; j < 6; j++) c += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
+    if (!state.rooms[c]) return c;
+  }
+  throw new Error('Could not make a unique room code');
+}
+
+// ---------- Viewer session management ----------
+function getOrCreateViewerRoom(roomCode) {
+  if (!viewerSessions.has(roomCode)) viewerSessions.set(roomCode, new Map());
+  return viewerSessions.get(roomCode);
+}
+
+function pruneInactiveViewers(roomCode) {
+  const viewers = viewerSessions.get(roomCode);
+  if (!viewers) return;
+  const cutoff = Date.now() - VIEWER_TTL_MS;
+  for (const [token, v] of viewers) {
+    if (v.lastSeenAt < cutoff) viewers.delete(token);
+  }
+  if (!viewers.size) viewerSessions.delete(roomCode);
+}
+
+// Periodically prune viewers across all rooms every 10 minutes
+setInterval(() => {
+  for (const code of viewerSessions.keys()) pruneInactiveViewers(code);
+}, 10 * 60 * 1000);
 
 // ---------- API ----------
 async function handleApi(req, res, url) {
@@ -591,7 +696,7 @@ async function handleApi(req, res, url) {
   const p = url.pathname;
   let m;
 
-  // Lightweight health check for Render / Railway
+  // ── Health ──────────────────────────────────────────────────────────
   if (method === 'GET' && p === '/api/health') {
     return send(res, 200, {
       ok: true,
@@ -599,10 +704,11 @@ async function handleApi(req, res, url) {
       database: supabase.configured
         ? (supabaseLastStatus && supabaseLastStatus.connected ? 'supabase' : 'local-fallback')
         : 'local-json',
+      dbTables: supabaseLastStatus ? supabaseLastStatus.tables : {},
     });
   }
 
-  // Public info for landing page (NO admin routes or secrets exposed!)
+  // ── Public info ──────────────────────────────────────────────────────
   if (method === 'GET' && p === '/api/info') {
     const ev = getEventStatus();
     return send(res, 200, {
@@ -615,30 +721,22 @@ async function handleApi(req, res, url) {
     });
   }
 
-  // Public: user submits a request to register a team for the event
+  // ── Team registration request ───────────────────────────────────────
   if (method === 'POST' && p === '/api/register-request') {
     const b = await readBody(req);
-    const teamName = String(b.teamName || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    const teamName    = String(b.teamName    || '').trim().replace(/\s+/g, ' ').slice(0, 30);
     const captainName = String(b.captainName || '').trim().replace(/\s+/g, ' ').slice(0, 40);
-    const contact = String(b.contact || '').trim().slice(0, 60);
-    const note = String(b.note || '').trim().slice(0, 200);
-    if (teamName.length < 2) throw new HttpError(400, 'Team name must be at least 2 characters.');
+    const contact     = String(b.contact     || '').trim().slice(0, 60);
+    const note        = String(b.note        || '').trim().slice(0, 200);
+    if (teamName.length < 2)    throw new HttpError(400, 'Team name must be at least 2 characters.');
     if (captainName.length < 2) throw new HttpError(400, 'Captain name must be at least 2 characters.');
-    if (contact.length < 5) throw new HttpError(400, 'Enter a valid email or WhatsApp/phone number.');
+    if (contact.length < 5)     throw new HttpError(400, 'Enter a valid email or WhatsApp/phone number.');
     if (!Array.isArray(state.registrations)) state.registrations = [];
     const dup = state.registrations.find(
       (r) => r.status !== 'rejected' && r.teamName.toLowerCase() === teamName.toLowerCase()
     );
     if (dup) throw new HttpError(409, 'A registration request with that team name already exists.');
-    const reg = {
-      id: 'reg_' + rid(5),
-      teamName,
-      captainName,
-      contact,
-      note,
-      status: 'pending',
-      createdAt: Date.now(),
-    };
+    const reg = { id: 'reg_' + rid(5), teamName, captainName, contact, note, adminNote: '', status: 'pending', createdAt: Date.now() };
     state.registrations.unshift(reg);
     save();
     if (supabase.configured) {
@@ -647,24 +745,60 @@ async function handleApi(req, res, url) {
     return send(res, 201, { ok: true, registration: { id: reg.id, teamName: reg.teamName, status: reg.status, createdAt: reg.createdAt } });
   }
 
-  // Real-time Server-Sent Events stream
+  // ── Registration status check (for teams to look up their own request) ──
+  if (method === 'GET' && (m = p.match(/^\/api\/registration-status\/([a-zA-Z0-9_-]+)$/))) {
+    const id = m[1];
+    const reg = (state.registrations || []).find((r) => r.id === id);
+    if (!reg) throw new HttpError(404, 'Registration not found.');
+    return send(res, 200, { id: reg.id, teamName: reg.teamName, status: reg.status, adminNote: reg.adminNote || '', createdAt: reg.createdAt });
+  }
+
+  // ── SSE event streams ────────────────────────────────────────────────
   if (method === 'GET' && p === '/api/events') {
-    const role = url.searchParams.get('role');
+    const role  = url.searchParams.get('role');
     const token = url.searchParams.get('token') || '';
+
     if (role === 'team') {
       const found = findTeam(token);
       if (!found) throw new HttpError(401, 'Team not found');
-      return addSseClient(found.room.code, res);
+      return addSseClient(found.room.code, res, 'team');
     }
+
+    if (role === 'viewer') {
+      const code = String(url.searchParams.get('code') || '').toUpperCase();
+      const room = state.rooms[code];
+      if (!room) throw new HttpError(404, 'Room not found');
+      // Check viewer access
+      if (room.viewerAccess === 'code') {
+        const vc = url.searchParams.get('viewerCode') || '';
+        if (!room.viewerCode || !safeEqual(vc, room.viewerCode)) {
+          throw new HttpError(403, 'Viewer access code required');
+        }
+      }
+      // Register or touch viewer session
+      const viewers = getOrCreateViewerRoom(code);
+      let viewer = viewers.get(token);
+      if (!viewer) {
+        viewer = { id: rid(8), token, roomCode: code, displayName: 'Viewer', joinedAt: Date.now(), lastSeenAt: Date.now() };
+        viewers.set(token, viewer);
+        if (supabase.configured) supabase.upsertViewer(viewer).catch(() => {});
+      } else {
+        viewer.lastSeenAt = Date.now();
+        if (supabase.configured) supabase.touchViewer(token).catch(() => {});
+      }
+      return addSseClient(code, res, 'viewer');
+    }
+
     if (role === 'admin') {
       const code = String(url.searchParams.get('code') || '').toUpperCase();
       if (!getAdminSession(token) || !state.rooms[code]) throw new HttpError(401, 'Unauthorized');
-      return addSseClient(code, res);
+      return addSseClient(code, res, 'admin');
     }
+
     throw new HttpError(400, 'Invalid stream role');
   }
 
-  // Team: join with passcode & name (enforces 1-min expiry & pre-registered names when set)
+  // ── Team: join room ─────────────────────────────────────────────────
   if (method === 'POST' && p === '/api/join') {
     const b = await readBody(req);
     const code = String(b.code || '').trim().toUpperCase();
@@ -680,23 +814,57 @@ async function handleApi(req, res, url) {
     }
     if (Array.isArray(room.expectedTeams) && room.expectedTeams.length === 2) {
       const matched = room.expectedTeams.find((n) => n.toLowerCase() === name.toLowerCase());
-      if (!matched) {
-        throw new HttpError(403, 'This passcode is reserved for pre-registered teams. Enter your exact registered team name.');
-      }
+      if (!matched) throw new HttpError(403, 'This passcode is reserved. Enter your exact registered team name.');
     }
     if (room.teams.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
       throw new HttpError(409, 'This team has already registered with this code.');
     }
     const team = { id: rid(4), name, token: rid(16), joinedAt: Date.now(), answers: {}, overrides: {} };
     room.teams.push(team);
-    // Once both teams register in time, clear the 1-min expiry deadline
     if (room.teams.length >= 2) room.codeExpiresAt = null;
     save(room.code);
     broadcast(room.code, 'team_joined');
     return send(res, 200, { token: team.token, code: room.code });
   }
 
-  // Team: current state
+  // ── Viewer: join room (get a viewer token + initial state) ──────────
+  if (method === 'POST' && p === '/api/viewer/join') {
+    const b = await readBody(req);
+    const code = String(b.code || '').trim().toUpperCase();
+    const displayName = String(b.displayName || 'Viewer').trim().slice(0, 30) || 'Viewer';
+    const room = state.rooms[code];
+    if (!room) throw new HttpError(404, 'Room not found.');
+    if (room.viewerAccess === 'code') {
+      const vc = String(b.viewerCode || '').trim();
+      if (!room.viewerCode || !safeEqual(vc, room.viewerCode)) {
+        throw new HttpError(403, 'Viewer access code is incorrect.');
+      }
+    }
+    const token = rid(16);
+    const viewer = {
+      id: rid(8), token, roomCode: code, displayName,
+      joinedAt: Date.now(), lastSeenAt: Date.now(),
+      ipHash: ipHash(req),
+      userAgentHint: (req.headers['user-agent'] || '').slice(0, 80),
+    };
+    getOrCreateViewerRoom(code).set(token, viewer);
+    if (supabase.configured) supabase.upsertViewer(viewer).catch(() => {});
+    return send(res, 200, { token, code, state: viewerStatePayload(room) });
+  }
+
+  // ── Viewer: current state ───────────────────────────────────────────
+  if (method === 'GET' && p === '/api/viewer/state') {
+    const token = bearer(req);
+    const found = findViewer(token);
+    if (!found || !found.room) throw new HttpError(401, 'Viewer session not found. Rejoin as a viewer.');
+    const { room, viewer } = found;
+    viewer.lastSeenAt = Date.now();
+    if (supabase.configured) supabase.touchViewer(token).catch(() => {});
+    if (refresh(room)) broadcast(room.code, 'locked');
+    return send(res, 200, viewerStatePayload(room));
+  }
+
+  // ── Team: current state ─────────────────────────────────────────────
   if (method === 'GET' && p === '/api/team/state') {
     const found = findTeam(bearer(req));
     if (!found) throw new HttpError(401, 'Team not found. Join again with the passcode.');
@@ -705,7 +873,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, teamStatePayload(room, team));
   }
 
-  // Team: lock in an MCQ answer for the active question
+  // ── Team: submit answer ─────────────────────────────────────────────
   if (method === 'POST' && p === '/api/team/answer') {
     const found = findTeam(bearer(req));
     if (!found) throw new HttpError(401, 'Team not found.');
@@ -728,28 +896,23 @@ async function handleApi(req, res, url) {
     if (team.answers[cur.id] !== undefined) {
       return send(res, 200, { ok: true, already: true, state: teamStatePayload(room, team) });
     }
-    const limitMs = getQuestionTimeMs(room);
+    const limitMs = getQuestionTimeMs(room, cur);
     const responseMs = Math.max(0, Math.min(limitMs, now - (room.questionStartedAt || now)));
-    team.answers[cur.id] = {
-      optionIndex,
-      text: cur.options ? cur.options[optionIndex] : '',
-      answeredAt: now,
-      responseMs,
-    };
+    team.answers[cur.id] = { optionIndex, text: cur.options ? cur.options[optionIndex] : '', answeredAt: now, responseMs };
     const justLocked = refresh(room);
     save(room.code);
     broadcast(room.code, justLocked ? 'locked' : 'answered');
     return send(res, 200, { ok: true, state: teamStatePayload(room, team) });
   }
 
-  // Admin: email + password login (optional Supabase Auth when SUPABASE_USE_AUTH=true)
+  // ── Admin: login ────────────────────────────────────────────────────
   if (method === 'POST' && p === '/api/admin/login') {
     const b = await readBody(req);
-    const email = String(b.email || '').trim().toLowerCase();
+    const email    = String(b.email    || '').trim().toLowerCase();
     const password = String(b.password || '');
 
     if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
-      throw new HttpError(500, 'Admin credentials are not configured in .env (set ADMIN_EMAIL and ADMIN_PASSWORD).');
+      throw new HttpError(500, 'Admin credentials not configured. Set ADMIN_EMAIL and ADMIN_PASSWORD in .env.');
     }
 
     let ok = false;
@@ -757,9 +920,7 @@ async function handleApi(req, res, url) {
       const authRes = await supabase.verifyAdminAuth(email, password);
       ok = !!(authRes && authRes.ok && safeEqual(email, ADMIN_EMAIL));
     } else {
-      const emailMatch = safeEqual(email, ADMIN_EMAIL);
-      const pwMatch = safeEqual(password, ADMIN_PASSWORD);
-      ok = emailMatch && pwMatch;
+      ok = safeEqual(email, ADMIN_EMAIL) && safeEqual(password, ADMIN_PASSWORD);
     }
 
     if (!ok) {
@@ -768,15 +929,30 @@ async function handleApi(req, res, url) {
     }
 
     const token = rid(24);
-    adminTokens.set(token, { exp: Date.now() + ADMIN_TTL, email });
+    const exp = Date.now() + ADMIN_TTL;
+    adminTokens.set(token, { exp, email });
+    // Persist session to Supabase so it survives a server restart
+    if (supabase.configured) supabase.saveAdminSession(token, email, exp, ipHash(req)).catch(() => {});
     return send(res, 200, { token, email });
   }
 
-  // Admin: authenticated routes
+  // ── Admin: logout ───────────────────────────────────────────────────
+  if (method === 'POST' && p === '/api/admin/logout') {
+    const token = bearer(req);
+    if (token) {
+      adminTokens.delete(token);
+      if (supabase.configured) supabase.deleteAdminSession(token).catch(() => {});
+    }
+    return send(res, 200, { ok: true });
+  }
+
+  // ── Admin: authenticated routes ─────────────────────────────────────
   if (p.startsWith('/api/admin/')) {
     const session = requireAdmin(req);
+    // Touch session on every admin request to track last-used
+    if (supabase.configured) supabase.touchAdminSession(bearer(req)).catch(() => {});
 
-    // Supabase status & manual full sync
+    // ── DB status & sync ──────────────────────────────────────────────
     if (method === 'GET' && p === '/api/admin/supabase/status') {
       supabaseLastStatus = await supabase.checkConnection();
       return send(res, 200, { ...supabaseLastStatus, adminEmail: session.email });
@@ -788,7 +964,7 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ok: true, syncedRooms: count, status: supabaseLastStatus });
     }
 
-    // Admin: Event countdown / blur-lock controls
+    // ── Event config ──────────────────────────────────────────────────
     if (method === 'GET' && p === '/api/admin/event') {
       return send(res, 200, getEventStatus());
     }
@@ -802,51 +978,237 @@ async function handleApi(req, res, url) {
         state.eventConfig.startAt = b.startAt.trim();
       }
       save();
-      if (supabase.configured) {
-        supabase.syncEventSettingToSupabase(state.eventConfig).catch((e) => console.error('Supabase event sync failed:', e.message));
-      }
+      if (supabase.configured) supabase.syncEventSettingToSupabase(state.eventConfig).catch(() => {});
       return send(res, 200, getEventStatus());
     }
 
-    // Admin: User team registration requests management
+    // ── Registrations management ──────────────────────────────────────
     if (method === 'GET' && p === '/api/admin/registrations') {
-      return send(res, 200, { registrations: state.registrations || [] });
+      const filter = url.searchParams.get('status'); // ?status=pending|approved|rejected
+      let list = state.registrations || [];
+      if (filter && ['pending','approved','rejected'].includes(filter)) {
+        list = list.filter((r) => r.status === filter);
+      }
+      return send(res, 200, { registrations: list });
     }
-    if ((m = p.match(/^\/api\/admin\/registrations\/([a-zA-Z0-9_-]+)(?:\/(status))?$/))) {
+
+    if ((m = p.match(/^\/api\/admin\/registrations\/([a-zA-Z0-9_-]+)(?:\/(status|note))?$/))) {
       const id = m[1];
       const action = m[2];
       const idx = (state.registrations || []).findIndex((r) => r.id === id);
-      if (idx === -1) throw new HttpError(404, 'Registration request not found.');
+      if (idx === -1) throw new HttpError(404, 'Registration not found.');
+
       if (method === 'POST' && action === 'status') {
         const b = await readBody(req);
-        if (!['pending', 'approved', 'rejected'].includes(b.status)) throw new HttpError(400, 'Invalid status.');
+        if (!['pending','approved','rejected'].includes(b.status)) throw new HttpError(400, 'Invalid status.');
         state.registrations[idx].status = b.status;
+        if (b.adminNote !== undefined) state.registrations[idx].adminNote = String(b.adminNote || '').trim().slice(0, 200);
         save();
-        if (supabase.configured) {
-          supabase.syncRegistrationToSupabase(state.registrations[idx]).catch((e) => console.error('Supabase reg sync failed:', e.message));
-        }
+        if (supabase.configured) supabase.syncRegistrationToSupabase(state.registrations[idx]).catch(() => {});
         return send(res, 200, { ok: true, registration: state.registrations[idx] });
+      }
+      if (method === 'PATCH' && action === 'note') {
+        const b = await readBody(req);
+        state.registrations[idx].adminNote = String(b.adminNote || '').trim().slice(0, 200);
+        save();
+        if (supabase.configured) supabase.syncRegistrationToSupabase(state.registrations[idx]).catch(() => {});
+        return send(res, 200, { ok: true });
       }
       if (method === 'DELETE' && !action) {
         state.registrations.splice(idx, 1);
         save();
-        if (supabase.configured) {
-          supabase.deleteRegistrationFromSupabase(id).catch((e) => console.error('Supabase reg delete failed:', e.message));
-        }
+        if (supabase.configured) supabase.deleteRegistrationFromSupabase(id).catch(() => {});
         return send(res, 200, { ok: true });
       }
     }
 
+    // ── Viewers management (read-only list per room) ───────────────────
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/viewers$/))) {
+      const room = state.rooms[m[1]];
+      if (!room) throw new HttpError(404, 'Room not found');
+      pruneInactiveViewers(room.code);
+      const inMem = viewerSessions.has(room.code)
+        ? [...viewerSessions.get(room.code).values()].map((v) => ({
+            id: v.id, displayName: v.displayName, joinedAt: v.joinedAt,
+            lastSeenAt: v.lastSeenAt, active: Date.now() - v.lastSeenAt < 60000,
+          }))
+        : [];
+      // Also fetch from Supabase for historical viewers
+      const dbViewers = supabase.configured ? await supabase.getViewersForRoom(room.code) : [];
+      return send(res, 200, { liveCount: inMem.filter((v) => v.active).length, viewers: inMem, dbViewers });
+    }
+
+    // ── Room viewer settings (access mode + code) ─────────────────────
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/viewer-settings$/))) {
+      const room = state.rooms[m[1]];
+      if (!room) throw new HttpError(404, 'Room not found');
+      if (method === 'GET') {
+        return send(res, 200, { viewerAccess: room.viewerAccess || 'public', viewerCode: room.viewerCode || null });
+      }
+      if (method === 'POST') {
+        const b = await readBody(req);
+        if (b.viewerAccess !== undefined) {
+          if (!['public','code'].includes(b.viewerAccess)) throw new HttpError(400, 'Invalid viewer access mode.');
+          room.viewerAccess = b.viewerAccess;
+        }
+        if (b.viewerAccess === 'code' && !room.viewerCode) {
+          room.viewerCode = rid(4).toUpperCase(); // auto-generate a 8-char hex code
+        }
+        if (b.viewerCode !== undefined) room.viewerCode = String(b.viewerCode || '').trim().slice(0, 20) || null;
+        save(room.code);
+        return send(res, 200, { ok: true, viewerAccess: room.viewerAccess, viewerCode: room.viewerCode });
+      }
+    }
+
+    // ── Question bank ─────────────────────────────────────────────────
+    if (method === 'GET' && p === '/api/admin/question-bank') {
+      // Merge local bank + Supabase bank (Supabase wins on id conflict)
+      let bank = [...questionBank];
+      if (supabase.configured) {
+        try {
+          const remote = await supabase.loadBankFromSupabase();
+          if (remote && remote.length) {
+            const localIds = new Set(bank.map((q) => q.id));
+            for (const rq of remote) {
+              const q = {
+                id: rq.id, roundName: rq.round_name, q: rq.q,
+                options: rq.options, correctIndex: rq.correct_index,
+                answer: rq.answer, tags: rq.tags || [],
+                difficulty: rq.difficulty || 'medium', source: rq.source || 'manual',
+                createdAt: Number(rq.created_at) || Date.now(),
+              };
+              if (localIds.has(q.id)) {
+                const idx = bank.findIndex((b) => b.id === q.id);
+                if (idx !== -1) bank[idx] = q;
+              } else {
+                bank.push(q);
+              }
+            }
+          }
+        } catch { /* non-fatal */ }
+      }
+      const roundFilter = url.searchParams.get('roundName');
+      const diffFilter  = url.searchParams.get('difficulty');
+      if (roundFilter) bank = bank.filter((q) => q.roundName === roundFilter);
+      if (diffFilter)  bank = bank.filter((q) => q.difficulty === diffFilter);
+      return send(res, 200, { total: bank.length, questions: bank });
+    }
+
+    if (method === 'POST' && p === '/api/admin/question-bank') {
+      const b = await readBody(req);
+      const valid = validateMcq(b);
+      const tags = Array.isArray(b.tags) ? b.tags.map((t) => String(t).trim().slice(0, 30)).filter(Boolean) : [];
+      const difficulty = ['easy','medium','hard'].includes(b.difficulty) ? b.difficulty : 'medium';
+      const q = {
+        id: 'bank_' + rid(6),
+        roundName: valid.roundName,
+        q: valid.q,
+        options: valid.options,
+        correctIndex: valid.correctIndex,
+        answer: valid.answer,
+        tags,
+        difficulty,
+        source: 'manual',
+        createdAt: Date.now(),
+      };
+      questionBank.push(q);
+      saveBank();
+      if (supabase.configured) supabase.syncBankQuestionToSupabase(q).catch(() => {});
+      return send(res, 201, { ok: true, question: q });
+    }
+
+    // Bulk import: POST /api/admin/question-bank/import with { questions: [...] }
+    if (method === 'POST' && p === '/api/admin/question-bank/import') {
+      const b = await readBody(req);
+      if (!Array.isArray(b.questions) || !b.questions.length) throw new HttpError(400, 'Provide a questions array.');
+      if (b.questions.length > 200) throw new HttpError(400, 'Maximum 200 questions per import.');
+      const added = [];
+      for (const raw of b.questions) {
+        try {
+          const valid = validateMcq(raw);
+          const tags = Array.isArray(raw.tags) ? raw.tags.map((t) => String(t).trim().slice(0, 30)).filter(Boolean) : [];
+          const difficulty = ['easy','medium','hard'].includes(raw.difficulty) ? raw.difficulty : 'medium';
+          const q = {
+            id: 'bank_' + rid(6),
+            roundName: valid.roundName, q: valid.q, options: valid.options,
+            correctIndex: valid.correctIndex, answer: valid.answer,
+            tags, difficulty, source: 'json_import', createdAt: Date.now(),
+          };
+          questionBank.push(q);
+          if (supabase.configured) supabase.syncBankQuestionToSupabase(q).catch(() => {});
+          added.push(q.id);
+        } catch { /* skip invalid rows */ }
+      }
+      saveBank();
+      return send(res, 200, { ok: true, imported: added.length, skipped: b.questions.length - added.length });
+    }
+
+    if ((m = p.match(/^\/api\/admin\/question-bank\/([a-zA-Z0-9_-]+)$/))) {
+      const id = m[1];
+      const idx = questionBank.findIndex((q) => q.id === id);
+
+      if (method === 'PUT') {
+        if (idx === -1) throw new HttpError(404, 'Question not found in local bank.');
+        const b = await readBody(req);
+        const valid = validateMcq(b);
+        const tags = Array.isArray(b.tags) ? b.tags.map((t) => String(t).trim().slice(0, 30)).filter(Boolean) : questionBank[idx].tags || [];
+        const difficulty = ['easy','medium','hard'].includes(b.difficulty) ? b.difficulty : questionBank[idx].difficulty;
+        questionBank[idx] = { ...questionBank[idx], ...valid, tags, difficulty };
+        saveBank();
+        if (supabase.configured) supabase.syncBankQuestionToSupabase(questionBank[idx]).catch(() => {});
+        return send(res, 200, { ok: true });
+      }
+      if (method === 'DELETE') {
+        if (idx !== -1) questionBank.splice(idx, 1);
+        saveBank();
+        if (supabase.configured) supabase.deleteBankQuestionFromSupabase(id).catch(() => {});
+        return send(res, 200, { ok: true });
+      }
+    }
+
+    // Import bank questions into a room
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/import-bank$/))) {
+      const room = state.rooms[m[1]];
+      if (!room) throw new HttpError(404, 'Room not found');
+      if (room.status !== 'lobby') throw new HttpError(409, 'Can only import questions into a lobby room.');
+      const b = await readBody(req);
+      if (!Array.isArray(b.questionIds) || !b.questionIds.length) throw new HttpError(400, 'Provide questionIds array.');
+      if (!Array.isArray(room.questions)) room.questions = [];
+      let imported = 0;
+      for (const qid of b.questionIds) {
+        const bq = questionBank.find((q) => q.id === qid);
+        if (!bq) continue;
+        room.questions.push({
+          id: 'cq_' + rid(4),
+          number: room.questions.length + 1,
+          round: 99,
+          roundName: bq.roundName,
+          q: bq.q, options: bq.options, correctIndex: bq.correctIndex, answer: bq.answer,
+          isCustom: true, timeOverrideSec: null,
+        });
+        imported++;
+      }
+      renumberQuestions(room);
+      save(room.code);
+      broadcast(room.code, 'questions_updated');
+      return send(res, 200, { ok: true, imported });
+    }
+
+    // ── Rooms list ────────────────────────────────────────────────────
     if (method === 'GET' && p === '/api/admin/rooms') {
       Object.values(state.rooms).forEach(refresh);
-      const list = Object.values(state.rooms).sort((a, b) => b.createdAt - a.createdAt).map(roomSummary);
+      const list = Object.values(state.rooms)
+        .filter((r) => !r.archived)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map(roomSummary);
       return send(res, 200, { rooms: list, adminEmail: session.email });
     }
 
+    // ── Create room ───────────────────────────────────────────────────
     if (method === 'POST' && p === '/api/admin/rooms') {
       const b = await readBody(req);
       const qSec = Math.max(3, Math.min(60, Math.round(Number(b.questionTimeSec) || DEFAULT_QUESTION_TIME_SEC)));
-      const mode = b.mode === 'custom' ? 'custom' : (b.mode === 'rounds' ? 'rounds' : 'default');
+      const mode = ['custom','rounds','default'].includes(b.mode) ? b.mode : 'default';
       let roomQs = [];
       if (mode === 'default') {
         roomQs = QUESTIONS.map((q, i) => cloneQuestionForRoom(q, i + 1));
@@ -870,31 +1232,28 @@ async function handleApi(req, res, url) {
         codeExpiresAt = Date.now() + CODE_EXPIRY_MS;
       }
 
+      const viewerAccess = b.viewerAccess === 'code' ? 'code' : 'public';
+      const viewerCode = viewerAccess === 'code' ? (String(b.viewerCode || '').trim().slice(0, 20) || rid(4).toUpperCase()) : null;
+
       const code = newCode();
       const room = {
-        code,
-        name: String(b.name || '').trim().slice(0, 60),
-        status: 'lobby',
-        questionTimeSec: qSec,
-        currentIndex: -1,
-        questionPhase: 'idle',
-        questionStartedAt: null,
-        questionDeadline: null,
-        expectedTeams,
-        codeExpiresAt,
-        questions: roomQs,
-        createdAt: Date.now(),
-        teams: [],
+        code, name: String(b.name || '').trim().slice(0, 60),
+        status: 'lobby', questionTimeSec: qSec, questionTimeOverrides: {},
+        viewerAccess, viewerCode,
+        currentIndex: -1, questionPhase: 'idle',
+        questionStartedAt: null, questionDeadline: null,
+        expectedTeams, codeExpiresAt, questions: roomQs,
+        createdAt: Date.now(), teams: [], archived: false,
       };
       state.rooms[code] = room;
       save(code);
-      return send(res, 200, { code, expectedTeams, codeExpiresAt, serverNow: Date.now() });
+      return send(res, 200, { code, expectedTeams, codeExpiresAt, viewerAccess, viewerCode, serverNow: Date.now() });
     }
 
-    // Question CRUD inside a room
+    // ── Question CRUD inside a room ───────────────────────────────────
     if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/questions(?:\/([a-zA-Z0-9_-]+))?$/))) {
       const room = state.rooms[m[1]];
-      if (!room) throw new HttpError(404, 'Quiz not found');
+      if (!room) throw new HttpError(404, 'Room not found');
       if (!Array.isArray(room.questions)) {
         room.questions = QUESTIONS.map((q, i) => cloneQuestionForRoom(q, i + 1));
       }
@@ -904,15 +1263,10 @@ async function handleApi(req, res, url) {
         const b = await readBody(req);
         const valid = validateMcq(b);
         const newQ = {
-          id: 'cq_' + rid(4),
-          number: room.questions.length + 1,
-          round: 99,
-          roundName: valid.roundName,
-          q: valid.q,
-          options: valid.options,
-          correctIndex: valid.correctIndex,
-          answer: valid.answer,
-          isCustom: true,
+          id: 'cq_' + rid(4), number: room.questions.length + 1, round: 99,
+          roundName: valid.roundName, q: valid.q, options: valid.options,
+          correctIndex: valid.correctIndex, answer: valid.answer,
+          isCustom: true, timeOverrideSec: valid.timeOverrideSec,
         };
         room.questions.push(newQ);
         renumberQuestions(room);
@@ -920,26 +1274,16 @@ async function handleApi(req, res, url) {
         broadcast(room.code, 'questions_updated');
         return send(res, 200, { ok: true, question: newQ });
       }
-
       if (method === 'PUT' && qid) {
         const idx = room.questions.findIndex((q) => q.id === qid);
         if (idx === -1) throw new HttpError(404, 'Question not found');
         const b = await readBody(req);
         const valid = validateMcq(b);
-        room.questions[idx] = {
-          ...room.questions[idx],
-          q: valid.q,
-          options: valid.options,
-          correctIndex: valid.correctIndex,
-          answer: valid.answer,
-          roundName: valid.roundName,
-          isCustom: true,
-        };
+        room.questions[idx] = { ...room.questions[idx], q: valid.q, options: valid.options, correctIndex: valid.correctIndex, answer: valid.answer, roundName: valid.roundName, timeOverrideSec: valid.timeOverrideSec, isCustom: true };
         save(room.code);
         broadcast(room.code, 'questions_updated');
         return send(res, 200, { ok: true });
       }
-
       if (method === 'DELETE' && qid) {
         const idx = room.questions.findIndex((q) => q.id === qid);
         if (idx === -1) throw new HttpError(404, 'Question not found');
@@ -953,19 +1297,68 @@ async function handleApi(req, res, url) {
         broadcast(room.code, 'questions_updated');
         return send(res, 200, { ok: true });
       }
+      // GET: list questions for a room
+      if (method === 'GET' && !qid) {
+        const qs = roomQuestions(room);
+        return send(res, 200, { total: qs.length, questions: qs.map((q) => ({ id: q.id, number: q.number, roundName: q.roundName, q: q.q, options: q.options, correctIndex: q.correctIndex, answer: q.answer, isCustom: !!q.isCustom, timeOverrideSec: q.timeOverrideSec || null })) });
+      }
     }
 
-    // Room control endpoints
-    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})(?:\/(start|next|prev|jump|reveal|restart-timer|end|override|regenerate-code))?$/))) {
+    // ── Per-question timer override ───────────────────────────────────
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/questions\/([a-zA-Z0-9_-]+)\/timer$/))) {
       const room = state.rooms[m[1]];
-      if (!room) throw new HttpError(404, 'Quiz not found');
+      if (!room) throw new HttpError(404, 'Room not found');
+      const qid = m[2];
+      const q = (room.questions || []).find((q) => q.id === qid);
+      if (!q) throw new HttpError(404, 'Question not found');
+      if (method === 'POST') {
+        const b = await readBody(req);
+        if (b.timeOverrideSec === null || b.timeOverrideSec === undefined) {
+          q.timeOverrideSec = null;
+        } else {
+          const sec = Number(b.timeOverrideSec);
+          if (!Number.isFinite(sec) || sec < 3 || sec > 300) throw new HttpError(400, 'Timer override must be 3–300 seconds.');
+          q.timeOverrideSec = sec;
+        }
+        save(room.code);
+        return send(res, 200, { ok: true, timeOverrideSec: q.timeOverrideSec });
+      }
+    }
+
+    // ── Room-level timer override map ─────────────────────────────────
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})\/timer$/))) {
+      const room = state.rooms[m[1]];
+      if (!room) throw new HttpError(404, 'Room not found');
+      if (method === 'GET') {
+        return send(res, 200, { questionTimeSec: room.questionTimeSec, questionTimeOverrides: room.questionTimeOverrides || {} });
+      }
+      if (method === 'POST') {
+        const b = await readBody(req);
+        if (b.questionTimeSec !== undefined) {
+          const sec = Math.max(3, Math.min(60, Number(b.questionTimeSec)));
+          if (!Number.isFinite(sec)) throw new HttpError(400, 'Invalid seconds.');
+          room.questionTimeSec = sec;
+        }
+        if (b.questionTimeOverrides !== undefined) {
+          if (typeof b.questionTimeOverrides !== 'object') throw new HttpError(400, 'questionTimeOverrides must be an object.');
+          room.questionTimeOverrides = b.questionTimeOverrides;
+        }
+        save(room.code);
+        return send(res, 200, { ok: true, questionTimeSec: room.questionTimeSec, questionTimeOverrides: room.questionTimeOverrides });
+      }
+    }
+
+    // ── Room control actions ──────────────────────────────────────────
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})(?:\/(start|next|prev|jump|reveal|restart-timer|end|override|regenerate-code|archive))?$/))) {
+      const room = state.rooms[m[1]];
+      if (!room) throw new HttpError(404, 'Room not found');
       if (refresh(room)) broadcast(room.code, 'locked');
       const action = m[2];
 
       if (method === 'GET' && !action) return send(res, 200, adminDetail(room));
 
       if (method === 'POST' && action === 'regenerate-code') {
-        if (room.status !== 'lobby') throw new HttpError(409, 'Can only regenerate passcode while in lobby.');
+        if (room.status !== 'lobby') throw new HttpError(409, 'Can only regenerate passcode in lobby.');
         const newC = newCode();
         const oldC = room.code;
         room.code = newC;
@@ -974,10 +1367,14 @@ async function handleApi(req, res, url) {
         state.rooms[newC] = room;
         dirtyRooms.delete(oldC);
         save(newC);
-        if (supabase.configured) {
-          supabase.deleteRoomFromSupabase(oldC).catch(() => {});
-        }
+        if (supabase.configured) supabase.deleteRoomFromSupabase(oldC).catch(() => {});
         return send(res, 200, { ok: true, code: newC, codeExpiresAt: room.codeExpiresAt, serverNow: Date.now() });
+      }
+
+      if (method === 'POST' && action === 'archive') {
+        room.archived = true;
+        save(room.code);
+        return send(res, 200, { ok: true });
       }
 
       if (method === 'DELETE' && !action) {
@@ -985,9 +1382,7 @@ async function handleApi(req, res, url) {
         delete state.rooms[room.code];
         dirtyRooms.delete(room.code);
         persistLocal();
-        if (supabase.configured) {
-          supabase.deleteRoomFromSupabase(room.code).catch((e) => console.error('Supabase delete failed:', e.message));
-        }
+        if (supabase.configured) supabase.deleteRoomFromSupabase(room.code).catch(() => {});
         broadcast(room.code, 'deleted');
         return send(res, 200, { ok: true });
       }
@@ -1085,23 +1480,24 @@ async function handleApi(req, res, url) {
   throw new HttpError(404, 'Not found');
 }
 
-// ---------- static files & hidden admin route injection ----------
+// ---------- Static files & admin portal injection ----------
 const MIME = {
   '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
+  '.js':   'text/javascript; charset=utf-8',
+  '.css':  'text/css; charset=utf-8',
+  '.svg':  'image/svg+xml',
+  '.png':  'image/png',
+  '.ico':  'image/x-icon',
   '.json': 'application/json',
 };
 
 function serveIndex(res, isAdminPortal) {
   fs.readFile(path.join(PUBLIC_DIR, 'index.html'), 'utf8', (err, html) => {
     if (err) { res.writeHead(500, { 'Content-Type': 'text/plain' }); return res.end('Server error'); }
-    // Only inject the portal flag when the SECRET route is visited!
     const out = isAdminPortal
-      ? html.replace('</head>', `<meta name="robots" content="noindex,nofollow"><script>window.__ADMIN_PORTAL__=true;window.__ADMIN_PATH__=${JSON.stringify('/' + ADMIN_ROUTE)};</script></head>`)
+      ? html.replace('</head>',
+          `<meta name="robots" content="noindex,nofollow">`
+          + `<script>window.__ADMIN_PORTAL__=true;window.__ADMIN_PATH__=${JSON.stringify('/' + ADMIN_ROUTE)};</script></head>`)
       : html;
     res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
     res.end(out);
@@ -1110,14 +1506,23 @@ function serveIndex(res, isAdminPortal) {
 
 function serveStatic(req, res, url) {
   const cleanPath = decodeURIComponent(url.pathname);
-  // Secret Admin route (supports /<ADMIN_ROUTE> and /<ADMIN_ROUTE>/<CODE>)
+  // Secret admin portal (supports /<ADMIN_ROUTE> and /<ADMIN_ROUTE>/*)
   if (ADMIN_ROUTE && (cleanPath === `/${ADMIN_ROUTE}` || cleanPath.startsWith(`/${ADMIN_ROUTE}/`))) {
     return serveIndex(res, true);
   }
-  if (cleanPath === '/' || cleanPath === '/index.html') {
-    return serveIndex(res, false);
+  // Viewer route: /watch/<CODE> → inject viewer portal flag
+  if ((m => m && m[1])(cleanPath.match(/^\/watch\/([A-Z0-9]{6})$/i))) {
+    const code = cleanPath.split('/')[2].toUpperCase();
+    fs.readFile(path.join(PUBLIC_DIR, 'index.html'), 'utf8', (err, html) => {
+      if (err) { res.writeHead(500); return res.end('Server error'); }
+      const out = html.replace('</head>',
+        `<script>window.__VIEWER_PORTAL__=true;window.__VIEWER_ROOM__=${JSON.stringify(code)};</script></head>`);
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
+      res.end(out);
+    });
+    return;
   }
-  // Never expose /admin as a discoverable route
+  if (cleanPath === '/' || cleanPath === '/index.html') return serveIndex(res, false);
   const file = path.normalize(path.join(PUBLIC_DIR, cleanPath));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
   fs.readFile(file, (err, data) => {
@@ -1128,6 +1533,11 @@ function serveStatic(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // Add CORS headers for local development
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
@@ -1143,12 +1553,14 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   initSupabase().finally(() => {
     server.listen(PORT, () => {
-      console.log(`QuizArena running on http://localhost:${PORT}`);
-      console.log(`Hidden admin portal: http://localhost:${PORT}/${ADMIN_ROUTE}`);
+      console.log(`QuizArena v2 running on http://localhost:${PORT}`);
+      console.log(`Admin portal: http://localhost:${PORT}/${ADMIN_ROUTE}`);
+      console.log(`Viewer URL:   http://localhost:${PORT}/watch/<ROOM_CODE>`);
       if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
-        console.log('Warning: ADMIN_EMAIL / ADMIN_PASSWORD not set in .env');
+        console.warn('Warning: ADMIN_EMAIL / ADMIN_PASSWORD not set in .env');
       }
     });
   });
 }
+
 module.exports = { server, QUESTIONS };
