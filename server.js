@@ -1,17 +1,45 @@
 'use strict';
-// Quiz competition server — live admin-paced MCQ quiz with 7s timer & SSE.
+// QuizArena server — live admin-paced 7s MCQ quiz with hidden admin route,
+// email/password admin auth, SSE real-time sync, and Supabase Postgres persistence.
 // Zero dependencies: run with `node server.js`.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// ---------- zero-dependency .env loader ----------
+(function loadEnv() {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (process.env[key] === undefined) process.env[key] = val;
+    }
+  } catch (e) {
+    console.error('Could not load .env:', e.message);
+  }
+})();
+
+const supabase = require('./supabase');
+
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
+const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
+const ADMIN_ROUTE = String(process.env.ADMIN_ROUTE || 'saad-console-94k7').trim().replace(/^\/+|\/+$/g, '');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const ANSWER_GRACE_MS = 1200; // small network grace after the 7s timer hits 0
+const ANSWER_GRACE_MS = 1200;
 const MAX_ANSWER_LEN = 300;
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -105,7 +133,7 @@ function isCorrectLegacy(given, question) {
   });
 }
 
-// ---------- state ----------
+// ---------- state (local JSON + Supabase sync) ----------
 let state = { rooms: {} };
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -114,23 +142,68 @@ try {
   console.error('Could not read saved state, starting empty:', e.message);
 }
 
+let supabaseLastStatus = null;
 let saveTimer = null;
-function save() {
+const dirtyRooms = new Set();
+
+function persistLocal() {
+  try {
+    const tmp = STATE_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.renameSync(tmp, STATE_FILE);
+  } catch (e) {
+    console.error('Local save failed:', e.message);
+  }
+}
+
+function save(roomCode) {
+  if (roomCode) dirtyRooms.add(roomCode);
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const tmp = STATE_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(state));
-      fs.renameSync(tmp, STATE_FILE);
-    } catch (e) {
-      console.error('Save failed:', e.message);
+  saveTimer = setTimeout(async () => {
+    persistLocal();
+    if (supabase.configured && dirtyRooms.size) {
+      const codes = Array.from(dirtyRooms);
+      dirtyRooms.clear();
+      for (const code of codes) {
+        const room = state.rooms[code];
+        if (!room) continue;
+        try {
+          await supabase.syncRoomToSupabase(room);
+        } catch (e) {
+          console.error(`Supabase sync failed for ${code}:`, e.message);
+        }
+      }
     }
-  }, 150);
+  }, 180);
+}
+
+async function initSupabase() {
+  supabaseLastStatus = await supabase.checkConnection();
+  if (supabaseLastStatus.connected) {
+    try {
+      const remote = await supabase.loadStateFromSupabase();
+      if (remote && remote.rooms && Object.keys(remote.rooms).length) {
+        // Merge remote rooms into state (remote wins on conflict)
+        state.rooms = { ...state.rooms, ...remote.rooms };
+        persistLocal();
+        Object.values(state.rooms).forEach((room) => {
+          if (room.status === 'running' && room.questionPhase === 'active') scheduleLockTimer(room);
+        });
+      }
+      console.log(`Supabase connected (${Object.keys(state.rooms).length} rooms loaded).`);
+    } catch (e) {
+      console.error('Supabase initial load failed:', e.message);
+    }
+  } else if (supabase.configured) {
+    console.log('Supabase configured but unavailable (using local JSON fallback):', supabaseLastStatus.message);
+  } else {
+    console.log('Supabase not configured yet — using local data/state.json. Fill .env to connect.');
+  }
 }
 
 // ---------- real-time SSE broadcast & auto-lock timers ----------
-const sseClients = new Map(); // roomCode -> Set<http.ServerResponse>
-const lockTimers = new Map(); // roomCode -> Timeout
+const sseClients = new Map();
+const lockTimers = new Map();
 
 function broadcast(code, type = 'update') {
   const set = sseClients.get(code);
@@ -180,12 +253,11 @@ function scheduleLockTimer(room) {
   lockTimers.set(room.code, timer);
 }
 
-// Re-arm timers for any running room loaded from disk
 Object.values(state.rooms).forEach((room) => {
   if (room.status === 'running' && room.questionPhase === 'active') scheduleLockTimer(room);
 });
 
-const adminTokens = new Map(); // token -> expiry
+const adminTokens = new Map(); // token -> { exp, email }
 const ADMIN_TTL = 12 * 3600 * 1000;
 const rid = (n) => crypto.randomBytes(n).toString('hex');
 
@@ -228,17 +300,14 @@ function launchQuestion(room, index, options = {}) {
       if (t.overrides) delete t.overrides[qid];
     });
   }
-  save();
+  save(room.code);
   scheduleLockTimer(room);
   broadcast(room.code, 'question');
 }
 
-// Moves active question to 'review' when timer expires OR both teams have locked in.
 function refresh(room) {
   if (room.status !== 'running') return false;
-  // Legacy room support
   if (typeof room.currentIndex !== 'number') return false;
-
   const qs = roomQuestions(room);
   if (!qs.length || room.currentIndex < 0) return false;
   if (room.questionPhase !== 'active') return false;
@@ -252,7 +321,7 @@ function refresh(room) {
     room.questionPhase = 'review';
     room.lockedAt = now;
     clearLockTimer(room.code);
-    save();
+    save(room.code);
     return true;
   }
   return false;
@@ -317,7 +386,6 @@ function sanitizeRoomMeta(room) {
 }
 
 function teamStatePayload(room, team) {
-  const qs = roomQuestions(room);
   const cur = room.status === 'running' ? currentQuestion(room) : null;
   const isReview = room.questionPhase === 'review';
   const myRaw = cur && team.answers ? team.answers[cur.id] : undefined;
@@ -331,8 +399,7 @@ function teamStatePayload(room, team) {
       id: t.id,
       name: t.name,
       answeredCurrent: curAns !== undefined,
-      // Only reveal live scores after a question locks (review) or when quiz finishes
-      score: (room.status === 'finished' || isReview || room.status === 'running') ? g.score : 0,
+      score: g.score,
       answered: g.answered,
       correctResponseMs: g.correctResponseMs,
       pickedCurrent: (isReview && curAns && typeof curAns === 'object') ? curAns.optionIndex : null,
@@ -341,7 +408,6 @@ function teamStatePayload(room, team) {
     };
   });
 
-  // Never send correctIndex to teams while question is active!
   const currentQ = cur ? {
     id: cur.id,
     number: cur.number,
@@ -453,12 +519,15 @@ function bearer(req) {
   const h = req.headers.authorization || '';
   return h.startsWith('Bearer ') ? h.slice(7) : '';
 }
-function isValidAdminToken(t) {
-  const exp = adminTokens.get(t);
-  return !!(exp && exp >= Date.now());
+function getAdminSession(t) {
+  const s = adminTokens.get(t);
+  if (!s || s.exp < Date.now()) return null;
+  return s;
 }
 function requireAdmin(req) {
-  if (!isValidAdminToken(bearer(req))) throw new HttpError(401, 'Admin sign-in needed');
+  const s = getAdminSession(bearer(req));
+  if (!s) throw new HttpError(401, 'Admin sign-in needed');
+  return s;
 }
 function safeEqual(a, b) {
   const ha = crypto.createHash('sha256').update(String(a)).digest();
@@ -486,7 +555,18 @@ async function handleApi(req, res, url) {
   const p = url.pathname;
   let m;
 
-  // Public info for landing page
+  // Lightweight health check for Render / Railway
+  if (method === 'GET' && p === '/api/health') {
+    return send(res, 200, {
+      ok: true,
+      uptimeSec: Math.round(process.uptime()),
+      database: supabase.configured
+        ? (supabaseLastStatus && supabaseLastStatus.connected ? 'supabase' : 'local-fallback')
+        : 'local-json',
+    });
+  }
+
+  // Public info for landing page (NO admin routes or secrets exposed!)
   if (method === 'GET' && p === '/api/info') {
     return send(res, 200, {
       title: quizFile.title,
@@ -507,7 +587,7 @@ async function handleApi(req, res, url) {
     }
     if (role === 'admin') {
       const code = String(url.searchParams.get('code') || '').toUpperCase();
-      if (!isValidAdminToken(token) || !state.rooms[code]) throw new HttpError(401, 'Unauthorized');
+      if (!getAdminSession(token) || !state.rooms[code]) throw new HttpError(401, 'Unauthorized');
       return addSseClient(code, res);
     }
     throw new HttpError(400, 'Invalid stream role');
@@ -529,7 +609,7 @@ async function handleApi(req, res, url) {
     }
     const team = { id: rid(4), name, token: rid(16), joinedAt: Date.now(), answers: {}, overrides: {} };
     room.teams.push(team);
-    save();
+    save(room.code);
     broadcast(room.code, 'team_joined');
     return send(res, 200, { token: team.token, code: room.code });
   }
@@ -575,31 +655,61 @@ async function handleApi(req, res, url) {
       responseMs,
     };
     const justLocked = refresh(room);
-    save();
+    save(room.code);
     broadcast(room.code, justLocked ? 'locked' : 'answered');
     return send(res, 200, { ok: true, state: teamStatePayload(room, team) });
   }
 
-  // Admin: login
+  // Admin: email + password login (optional Supabase Auth when SUPABASE_USE_AUTH=true)
   if (method === 'POST' && p === '/api/admin/login') {
     const b = await readBody(req);
-    if (!safeEqual(b.password || '', ADMIN_PASSWORD)) {
-      await new Promise((r) => setTimeout(r, 500));
-      throw new HttpError(401, 'Wrong admin password.');
+    const email = String(b.email || '').trim().toLowerCase();
+    const password = String(b.password || '');
+
+    if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
+      throw new HttpError(500, 'Admin credentials are not configured in .env (set ADMIN_EMAIL and ADMIN_PASSWORD).');
     }
+
+    let ok = false;
+    if (supabase.configured && supabase.useAuth) {
+      const authRes = await supabase.verifyAdminAuth(email, password);
+      ok = !!(authRes && authRes.ok && safeEqual(email, ADMIN_EMAIL));
+    } else {
+      const emailMatch = safeEqual(email, ADMIN_EMAIL);
+      const pwMatch = safeEqual(password, ADMIN_PASSWORD);
+      ok = emailMatch && pwMatch;
+    }
+
+    if (!ok) {
+      await new Promise((r) => setTimeout(r, 500));
+      throw new HttpError(401, 'Invalid admin email or password.');
+    }
+
     const token = rid(24);
-    adminTokens.set(token, Date.now() + ADMIN_TTL);
-    return send(res, 200, { token });
+    adminTokens.set(token, { exp: Date.now() + ADMIN_TTL, email });
+    return send(res, 200, { token, email });
   }
 
   // Admin: authenticated routes
   if (p.startsWith('/api/admin/')) {
-    requireAdmin(req);
+    const session = requireAdmin(req);
+
+    // Supabase status & manual full sync
+    if (method === 'GET' && p === '/api/admin/supabase/status') {
+      supabaseLastStatus = await supabase.checkConnection();
+      return send(res, 200, { ...supabaseLastStatus, adminEmail: session.email });
+    }
+    if (method === 'POST' && p === '/api/admin/supabase/sync') {
+      if (!supabase.configured) throw new HttpError(400, 'Supabase is not configured in .env.');
+      const count = await supabase.syncAllRooms(state.rooms);
+      supabaseLastStatus = await supabase.checkConnection();
+      return send(res, 200, { ok: true, syncedRooms: count, status: supabaseLastStatus });
+    }
 
     if (method === 'GET' && p === '/api/admin/rooms') {
       Object.values(state.rooms).forEach(refresh);
       const list = Object.values(state.rooms).sort((a, b) => b.createdAt - a.createdAt).map(roomSummary);
-      return send(res, 200, { rooms: list });
+      return send(res, 200, { rooms: list, adminEmail: session.email });
     }
 
     if (method === 'POST' && p === '/api/admin/rooms') {
@@ -633,7 +743,7 @@ async function handleApi(req, res, url) {
         teams: [],
       };
       state.rooms[code] = room;
-      save();
+      save(code);
       return send(res, 200, { code });
     }
 
@@ -662,7 +772,7 @@ async function handleApi(req, res, url) {
         };
         room.questions.push(newQ);
         renumberQuestions(room);
-        save();
+        save(room.code);
         broadcast(room.code, 'questions_updated');
         return send(res, 200, { ok: true, question: newQ });
       }
@@ -681,7 +791,7 @@ async function handleApi(req, res, url) {
           roundName: valid.roundName,
           isCustom: true,
         };
-        save();
+        save(room.code);
         broadcast(room.code, 'questions_updated');
         return send(res, 200, { ok: true });
       }
@@ -695,7 +805,7 @@ async function handleApi(req, res, url) {
         room.questions.splice(idx, 1);
         renumberQuestions(room);
         if (room.status === 'running' && idx < room.currentIndex) room.currentIndex--;
-        save();
+        save(room.code);
         broadcast(room.code, 'questions_updated');
         return send(res, 200, { ok: true });
       }
@@ -713,7 +823,11 @@ async function handleApi(req, res, url) {
       if (method === 'DELETE' && !action) {
         clearLockTimer(room.code);
         delete state.rooms[room.code];
-        save();
+        dirtyRooms.delete(room.code);
+        persistLocal();
+        if (supabase.configured) {
+          supabase.deleteRoomFromSupabase(room.code).catch((e) => console.error('Supabase delete failed:', e.message));
+        }
         broadcast(room.code, 'deleted');
         return send(res, 200, { ok: true });
       }
@@ -735,7 +849,7 @@ async function handleApi(req, res, url) {
           room.questionPhase = 'review';
           room.finishedAt = Date.now();
           clearLockTimer(room.code);
-          save();
+          save(room.code);
           broadcast(room.code, 'finished');
           return send(res, 200, { ok: true, finished: true });
         }
@@ -750,7 +864,7 @@ async function handleApi(req, res, url) {
         room.questionPhase = 'review';
         room.questionDeadline = null;
         clearLockTimer(room.code);
-        save();
+        save(room.code);
         broadcast(room.code, 'question');
         return send(res, 200, { ok: true });
       }
@@ -770,7 +884,7 @@ async function handleApi(req, res, url) {
         room.questionPhase = 'review';
         room.lockedAt = Date.now();
         clearLockTimer(room.code);
-        save();
+        save(room.code);
         broadcast(room.code, 'locked');
         return send(res, 200, { ok: true });
       }
@@ -788,7 +902,7 @@ async function handleApi(req, res, url) {
         room.questionPhase = 'review';
         room.finishedAt = Date.now();
         clearLockTimer(room.code);
-        save();
+        save(room.code);
         broadcast(room.code, 'finished');
         return send(res, 200, { ok: true });
       }
@@ -801,7 +915,7 @@ async function handleApi(req, res, url) {
         if (!team.overrides) team.overrides = {};
         if (typeof b.correct === 'boolean') team.overrides[b.questionId] = b.correct;
         else delete team.overrides[b.questionId];
-        save();
+        save(room.code);
         broadcast(room.code, 'override');
         return send(res, 200, { ok: true });
       }
@@ -811,7 +925,7 @@ async function handleApi(req, res, url) {
   throw new HttpError(404, 'Not found');
 }
 
-// ---------- static files ----------
+// ---------- static files & hidden admin route injection ----------
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -821,10 +935,30 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.json': 'application/json',
 };
+
+function serveIndex(res, isAdminPortal) {
+  fs.readFile(path.join(PUBLIC_DIR, 'index.html'), 'utf8', (err, html) => {
+    if (err) { res.writeHead(500, { 'Content-Type': 'text/plain' }); return res.end('Server error'); }
+    // Only inject the portal flag when the SECRET route is visited!
+    const out = isAdminPortal
+      ? html.replace('</head>', `<meta name="robots" content="noindex,nofollow"><script>window.__ADMIN_PORTAL__=true;window.__ADMIN_PATH__=${JSON.stringify('/' + ADMIN_ROUTE)};</script></head>`)
+      : html;
+    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
+    res.end(out);
+  });
+}
+
 function serveStatic(req, res, url) {
-  let rel = decodeURIComponent(url.pathname);
-  if (rel === '/') rel = '/index.html';
-  const file = path.normalize(path.join(PUBLIC_DIR, rel));
+  const cleanPath = decodeURIComponent(url.pathname);
+  // Secret Admin route (supports /<ADMIN_ROUTE> and /<ADMIN_ROUTE>/<CODE>)
+  if (ADMIN_ROUTE && (cleanPath === `/${ADMIN_ROUTE}` || cleanPath.startsWith(`/${ADMIN_ROUTE}/`))) {
+    return serveIndex(res, true);
+  }
+  if (cleanPath === '/' || cleanPath === '/index.html') {
+    return serveIndex(res, false);
+  }
+  // Never expose /admin as a discoverable route
+  const file = path.normalize(path.join(PUBLIC_DIR, cleanPath));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
@@ -847,9 +981,14 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`Quiz competition running on http://localhost:${PORT}`);
-    if (ADMIN_PASSWORD === 'admin123') console.log('Admin password is the default "admin123". Set ADMIN_PASSWORD to change it.');
+  initSupabase().finally(() => {
+    server.listen(PORT, () => {
+      console.log(`QuizArena running on http://localhost:${PORT}`);
+      console.log(`Hidden admin portal: http://localhost:${PORT}/${ADMIN_ROUTE}`);
+      if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
+        console.log('Warning: ADMIN_EMAIL / ADMIN_PASSWORD not set in .env');
+      }
+    });
   });
 }
 module.exports = { server, QUESTIONS };
