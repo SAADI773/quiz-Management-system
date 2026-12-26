@@ -133,13 +133,38 @@ function isCorrectLegacy(given, question) {
   });
 }
 
+const DEFAULT_EVENT_START = String(process.env.EVENT_START_AT || '2026-12-28T10:00:00+05:00').trim();
+const CODE_EXPIRY_MS = 60 * 1000; // 1 minute to register pre-registered team code
+
 // ---------- state (local JSON + Supabase sync) ----------
-let state = { rooms: {} };
+let state = { rooms: {}, registrations: [], eventConfig: { startAt: DEFAULT_EVENT_START, forceUnlock: false } };
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(STATE_FILE)) state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+  if (fs.existsSync(STATE_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    state.rooms = parsed.rooms || {};
+    state.registrations = Array.isArray(parsed.registrations) ? parsed.registrations : [];
+    state.eventConfig = parsed.eventConfig && parsed.eventConfig.startAt
+      ? { startAt: parsed.eventConfig.startAt, forceUnlock: !!parsed.eventConfig.forceUnlock }
+      : { startAt: DEFAULT_EVENT_START, forceUnlock: false };
+  }
 } catch (e) {
   console.error('Could not read saved state, starting empty:', e.message);
+}
+
+function getEventStatus() {
+  const startAt = (state.eventConfig && state.eventConfig.startAt) || DEFAULT_EVENT_START;
+  const startMs = Date.parse(startAt);
+  const forceUnlock = !!(state.eventConfig && state.eventConfig.forceUnlock);
+  const now = Date.now();
+  const unlocked = forceUnlock || (Number.isFinite(startMs) && now >= startMs);
+  return {
+    startAt,
+    startMs: Number.isFinite(startMs) ? startMs : null,
+    forceUnlock,
+    unlocked,
+    serverNow: now,
+  };
 }
 
 let supabaseLastStatus = null;
@@ -190,6 +215,13 @@ async function initSupabase() {
           if (room.status === 'running' && room.questionPhase === 'active') scheduleLockTimer(room);
         });
       }
+      if (remote && Array.isArray(remote.registrations) && remote.registrations.length) {
+        state.registrations = remote.registrations;
+      }
+      if (remote && remote.eventConfig && remote.eventConfig.startAt) {
+        state.eventConfig = { startAt: remote.eventConfig.startAt, forceUnlock: !!remote.eventConfig.forceUnlock };
+      }
+      persistLocal();
       console.log(`Supabase connected (${Object.keys(state.rooms).length} rooms loaded).`);
     } catch (e) {
       console.error('Supabase initial load failed:', e.message);
@@ -381,6 +413,8 @@ function sanitizeRoomMeta(room) {
     createdAt: room.createdAt,
     startedAt: room.startedAt || null,
     finishedAt: room.finishedAt || null,
+    expectedTeams: Array.isArray(room.expectedTeams) ? room.expectedTeams : [],
+    codeExpiresAt: room.codeExpiresAt || null,
     serverNow: Date.now(),
   };
 }
@@ -476,6 +510,8 @@ function roomSummary(room) {
     totalQuestions: qs.length,
     currentIndex: typeof room.currentIndex === 'number' ? room.currentIndex : -1,
     createdAt: room.createdAt,
+    expectedTeams: Array.isArray(room.expectedTeams) ? room.expectedTeams : [],
+    codeExpiresAt: room.codeExpiresAt || null,
     teams: room.teams.map((t) => ({ id: t.id, name: t.name })),
   };
 }
@@ -568,12 +604,47 @@ async function handleApi(req, res, url) {
 
   // Public info for landing page (NO admin routes or secrets exposed!)
   if (method === 'GET' && p === '/api/info') {
+    const ev = getEventStatus();
     return send(res, 200, {
       title: quizFile.title,
       defaultQuestionTimeSec: DEFAULT_QUESTION_TIME_SEC,
       totalQuestions: QUESTIONS.length,
       rounds: ROUNDS,
+      event: ev,
+      pendingRequestsCount: (state.registrations || []).filter((r) => r.status === 'pending').length,
     });
+  }
+
+  // Public: user submits a request to register a team for the event
+  if (method === 'POST' && p === '/api/register-request') {
+    const b = await readBody(req);
+    const teamName = String(b.teamName || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    const captainName = String(b.captainName || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    const contact = String(b.contact || '').trim().slice(0, 60);
+    const note = String(b.note || '').trim().slice(0, 200);
+    if (teamName.length < 2) throw new HttpError(400, 'Team name must be at least 2 characters.');
+    if (captainName.length < 2) throw new HttpError(400, 'Captain name must be at least 2 characters.');
+    if (contact.length < 5) throw new HttpError(400, 'Enter a valid email or WhatsApp/phone number.');
+    if (!Array.isArray(state.registrations)) state.registrations = [];
+    const dup = state.registrations.find(
+      (r) => r.status !== 'rejected' && r.teamName.toLowerCase() === teamName.toLowerCase()
+    );
+    if (dup) throw new HttpError(409, 'A registration request with that team name already exists.');
+    const reg = {
+      id: 'reg_' + rid(5),
+      teamName,
+      captainName,
+      contact,
+      note,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    state.registrations.unshift(reg);
+    save();
+    if (supabase.configured) {
+      supabase.syncRegistrationToSupabase(reg).catch((e) => console.error('Supabase reg sync failed:', e.message));
+    }
+    return send(res, 201, { ok: true, registration: { id: reg.id, teamName: reg.teamName, status: reg.status, createdAt: reg.createdAt } });
   }
 
   // Real-time Server-Sent Events stream
@@ -593,7 +664,7 @@ async function handleApi(req, res, url) {
     throw new HttpError(400, 'Invalid stream role');
   }
 
-  // Team: join with passcode & name
+  // Team: join with passcode & name (enforces 1-min expiry & pre-registered names when set)
   if (method === 'POST' && p === '/api/join') {
     const b = await readBody(req);
     const code = String(b.code || '').trim().toUpperCase();
@@ -604,11 +675,22 @@ async function handleApi(req, res, url) {
     if (name.length < 2 || name.length > 30) throw new HttpError(400, 'Team name must be 2 to 30 characters.');
     if (room.status !== 'lobby') throw new HttpError(409, 'This quiz has already started.');
     if (room.teams.length >= 2) throw new HttpError(409, 'Both teams have already joined this quiz.');
+    if (room.codeExpiresAt && Date.now() > room.codeExpiresAt) {
+      throw new HttpError(410, 'This passcode expired (1-minute window ended). Ask the admin to generate a new code.');
+    }
+    if (Array.isArray(room.expectedTeams) && room.expectedTeams.length === 2) {
+      const matched = room.expectedTeams.find((n) => n.toLowerCase() === name.toLowerCase());
+      if (!matched) {
+        throw new HttpError(403, 'This passcode is reserved for pre-registered teams. Enter your exact registered team name.');
+      }
+    }
     if (room.teams.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
-      throw new HttpError(409, 'The other team already chose that name. Pick a different one.');
+      throw new HttpError(409, 'This team has already registered with this code.');
     }
     const team = { id: rid(4), name, token: rid(16), joinedAt: Date.now(), answers: {}, overrides: {} };
     room.teams.push(team);
+    // Once both teams register in time, clear the 1-min expiry deadline
+    if (room.teams.length >= 2) room.codeExpiresAt = null;
     save(room.code);
     broadcast(room.code, 'team_joined');
     return send(res, 200, { token: team.token, code: room.code });
@@ -701,9 +783,58 @@ async function handleApi(req, res, url) {
     }
     if (method === 'POST' && p === '/api/admin/supabase/sync') {
       if (!supabase.configured) throw new HttpError(400, 'Supabase is not configured in .env.');
-      const count = await supabase.syncAllRooms(state.rooms);
+      const count = await supabase.syncAllRooms(state.rooms, state.registrations, state.eventConfig);
       supabaseLastStatus = await supabase.checkConnection();
       return send(res, 200, { ok: true, syncedRooms: count, status: supabaseLastStatus });
+    }
+
+    // Admin: Event countdown / blur-lock controls
+    if (method === 'GET' && p === '/api/admin/event') {
+      return send(res, 200, getEventStatus());
+    }
+    if (method === 'POST' && p === '/api/admin/event') {
+      const b = await readBody(req);
+      if (!state.eventConfig) state.eventConfig = { startAt: DEFAULT_EVENT_START, forceUnlock: false };
+      if (typeof b.forceUnlock === 'boolean') state.eventConfig.forceUnlock = b.forceUnlock;
+      if (typeof b.startAt === 'string' && b.startAt.trim()) {
+        const parsed = Date.parse(b.startAt.trim());
+        if (!Number.isFinite(parsed)) throw new HttpError(400, 'Invalid event start date/time.');
+        state.eventConfig.startAt = b.startAt.trim();
+      }
+      save();
+      if (supabase.configured) {
+        supabase.syncEventSettingToSupabase(state.eventConfig).catch((e) => console.error('Supabase event sync failed:', e.message));
+      }
+      return send(res, 200, getEventStatus());
+    }
+
+    // Admin: User team registration requests management
+    if (method === 'GET' && p === '/api/admin/registrations') {
+      return send(res, 200, { registrations: state.registrations || [] });
+    }
+    if ((m = p.match(/^\/api\/admin\/registrations\/([a-zA-Z0-9_-]+)(?:\/(status))?$/))) {
+      const id = m[1];
+      const action = m[2];
+      const idx = (state.registrations || []).findIndex((r) => r.id === id);
+      if (idx === -1) throw new HttpError(404, 'Registration request not found.');
+      if (method === 'POST' && action === 'status') {
+        const b = await readBody(req);
+        if (!['pending', 'approved', 'rejected'].includes(b.status)) throw new HttpError(400, 'Invalid status.');
+        state.registrations[idx].status = b.status;
+        save();
+        if (supabase.configured) {
+          supabase.syncRegistrationToSupabase(state.registrations[idx]).catch((e) => console.error('Supabase reg sync failed:', e.message));
+        }
+        return send(res, 200, { ok: true, registration: state.registrations[idx] });
+      }
+      if (method === 'DELETE' && !action) {
+        state.registrations.splice(idx, 1);
+        save();
+        if (supabase.configured) {
+          supabase.deleteRegistrationFromSupabase(id).catch((e) => console.error('Supabase reg delete failed:', e.message));
+        }
+        return send(res, 200, { ok: true });
+      }
     }
 
     if (method === 'GET' && p === '/api/admin/rooms') {
@@ -728,6 +859,17 @@ async function handleApi(req, res, url) {
         roomQs = QUESTIONS.map((q, i) => cloneQuestionForRoom(q, i + 1));
       }
 
+      const t1 = String(b.team1Name || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+      const t2 = String(b.team2Name || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+      let expectedTeams = [];
+      let codeExpiresAt = null;
+      if (t1 || t2) {
+        if (t1.length < 2 || t2.length < 2) throw new HttpError(400, 'Enter both Team 1 and Team 2 names (at least 2 characters each).');
+        if (t1.toLowerCase() === t2.toLowerCase()) throw new HttpError(400, 'Team 1 and Team 2 must have different names.');
+        expectedTeams = [t1, t2];
+        codeExpiresAt = Date.now() + CODE_EXPIRY_MS;
+      }
+
       const code = newCode();
       const room = {
         code,
@@ -738,13 +880,15 @@ async function handleApi(req, res, url) {
         questionPhase: 'idle',
         questionStartedAt: null,
         questionDeadline: null,
+        expectedTeams,
+        codeExpiresAt,
         questions: roomQs,
         createdAt: Date.now(),
         teams: [],
       };
       state.rooms[code] = room;
       save(code);
-      return send(res, 200, { code });
+      return send(res, 200, { code, expectedTeams, codeExpiresAt, serverNow: Date.now() });
     }
 
     // Question CRUD inside a room
@@ -812,13 +956,29 @@ async function handleApi(req, res, url) {
     }
 
     // Room control endpoints
-    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})(?:\/(start|next|prev|jump|reveal|restart-timer|end|override))?$/))) {
+    if ((m = p.match(/^\/api\/admin\/rooms\/([A-Z0-9]{6})(?:\/(start|next|prev|jump|reveal|restart-timer|end|override|regenerate-code))?$/))) {
       const room = state.rooms[m[1]];
       if (!room) throw new HttpError(404, 'Quiz not found');
       if (refresh(room)) broadcast(room.code, 'locked');
       const action = m[2];
 
       if (method === 'GET' && !action) return send(res, 200, adminDetail(room));
+
+      if (method === 'POST' && action === 'regenerate-code') {
+        if (room.status !== 'lobby') throw new HttpError(409, 'Can only regenerate passcode while in lobby.');
+        const newC = newCode();
+        const oldC = room.code;
+        room.code = newC;
+        room.codeExpiresAt = Date.now() + CODE_EXPIRY_MS;
+        delete state.rooms[oldC];
+        state.rooms[newC] = room;
+        dirtyRooms.delete(oldC);
+        save(newC);
+        if (supabase.configured) {
+          supabase.deleteRoomFromSupabase(oldC).catch(() => {});
+        }
+        return send(res, 200, { ok: true, code: newC, codeExpiresAt: room.codeExpiresAt, serverNow: Date.now() });
+      }
 
       if (method === 'DELETE' && !action) {
         clearLockTimer(room.code);

@@ -71,3 +71,33 @@ revoke all on table public.quiz_rooms from anon, authenticated;
 revoke all on table public.quiz_questions from anon, authenticated;
 revoke all on table public.quiz_teams from anon, authenticated;
 revoke all on table public.quiz_answers from anon, authenticated;
+
+-- Event scheduling, 1-minute expiring pre-registered codes, and user team registration requests
+alter table public.quiz_rooms
+  add column if not exists expected_teams jsonb not null default '[]'::jsonb,
+  add column if not exists code_expires_at bigint;
+
+create table if not exists public.quiz_registrations (
+  id text primary key,
+  team_name text not null,
+  captain_name text not null,
+  contact text not null,
+  note text not null default '',
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  created_at bigint not null
+);
+
+create index if not exists idx_quiz_registrations_status
+  on public.quiz_registrations (status, created_at desc);
+
+alter table public.quiz_registrations enable row level security;
+revoke all on table public.quiz_registrations from anon, authenticated;
+
+create table if not exists public.quiz_settings (
+  key text primary key,
+  value jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.quiz_settings enable row level security;
+revoke all on table public.quiz_settings from anon, authenticated;

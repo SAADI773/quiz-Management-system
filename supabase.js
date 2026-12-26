@@ -39,7 +39,6 @@ async function rest(path, options = {}) {
   return data;
 }
 
-// Verify admin credentials via Supabase Auth (optional, when SUPABASE_USE_AUTH=true)
 async function verifyAdminAuth(email, password) {
   if (!configured || !USE_SUPABASE_AUTH) return null;
   const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
@@ -86,11 +85,13 @@ async function checkConnection() {
 
 async function loadStateFromSupabase() {
   if (!configured) return null;
-  const [rooms, questions, teams, answers] = await Promise.all([
+  const [rooms, questions, teams, answers, registrations, settings] = await Promise.all([
     rest('quiz_rooms?select=*&order=created_at.desc'),
     rest('quiz_questions?select=*&order=number.asc'),
     rest('quiz_teams?select=*&order=joined_at.asc'),
     rest('quiz_answers?select=*'),
+    rest('quiz_registrations?select=*&order=created_at.desc').catch(() => []),
+    rest('quiz_settings?select=*').catch(() => []),
   ]);
 
   const map = {};
@@ -108,6 +109,8 @@ async function loadStateFromSupabase() {
       createdAt: Number(r.created_at) || Date.now(),
       startedAt: r.started_at ? Number(r.started_at) : null,
       finishedAt: r.finished_at ? Number(r.finished_at) : null,
+      expectedTeams: Array.isArray(r.expected_teams) ? r.expected_teams : [],
+      codeExpiresAt: r.code_expires_at ? Number(r.code_expires_at) : null,
       questions: [],
       teams: [],
     };
@@ -156,7 +159,20 @@ async function loadStateFromSupabase() {
     };
   }
 
-  return { rooms: map };
+  const regs = (registrations || []).map((g) => ({
+    id: g.id,
+    teamName: g.team_name,
+    captainName: g.captain_name,
+    contact: g.contact,
+    note: g.note || '',
+    status: g.status || 'pending',
+    createdAt: Number(g.created_at) || Date.now(),
+  }));
+
+  const eventRow = (settings || []).find((s) => s.key === 'event');
+  const eventConfig = eventRow && eventRow.value ? eventRow.value : null;
+
+  return { rooms: map, registrations: regs, eventConfig };
 }
 
 async function syncRoomToSupabase(room) {
@@ -177,13 +193,14 @@ async function syncRoomToSupabase(room) {
       created_at: room.createdAt || Date.now(),
       started_at: room.startedAt || null,
       finished_at: room.finishedAt || null,
+      expected_teams: Array.isArray(room.expectedTeams) ? room.expectedTeams : [],
+      code_expires_at: room.codeExpiresAt || null,
       updated_at: new Date().toISOString(),
     },
   });
 
   if (Array.isArray(room.questions)) {
     const keepIds = new Set(room.questions.map((q) => q.id));
-    // Delete removed questions for this room
     if (keepIds.size === 0) {
       await rest(`quiz_questions?room_code=eq.${encodeURIComponent(room.code)}`, { method: 'DELETE' });
     } else {
@@ -256,12 +273,43 @@ async function deleteRoomFromSupabase(code) {
   await rest(`quiz_rooms?code=eq.${encodeURIComponent(code)}`, { method: 'DELETE' });
 }
 
-async function syncAllRooms(roomsObj) {
+async function syncRegistrationToSupabase(reg) {
+  if (!configured || !reg) return;
+  await rest('quiz_registrations?on_conflict=id', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: {
+      id: reg.id,
+      team_name: reg.teamName,
+      captain_name: reg.captainName,
+      contact: reg.contact,
+      note: reg.note || '',
+      status: reg.status || 'pending',
+      created_at: reg.createdAt || Date.now(),
+    },
+  });
+}
+
+async function deleteRegistrationFromSupabase(id) {
+  if (!configured) return;
+  await rest(`quiz_registrations?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+async function syncEventSettingToSupabase(eventConfig) {
+  if (!configured || !eventConfig) return;
+  await rest('quiz_settings?on_conflict=key', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: { key: 'event', value: eventConfig, updated_at: new Date().toISOString() },
+  });
+}
+
+async function syncAllRooms(roomsObj, registrations, eventConfig) {
   if (!configured) return 0;
   const list = Object.values(roomsObj || {});
-  for (const room of list) {
-    await syncRoomToSupabase(room);
-  }
+  for (const room of list) await syncRoomToSupabase(room);
+  for (const reg of registrations || []) await syncRegistrationToSupabase(reg);
+  if (eventConfig) await syncEventSettingToSupabase(eventConfig);
   return list.length;
 }
 
@@ -273,5 +321,8 @@ module.exports = {
   loadStateFromSupabase,
   syncRoomToSupabase,
   deleteRoomFromSupabase,
+  syncRegistrationToSupabase,
+  deleteRegistrationFromSupabase,
+  syncEventSettingToSupabase,
   syncAllRooms,
 };

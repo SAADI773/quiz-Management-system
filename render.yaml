@@ -23,3 +23,5 @@ services:
         sync: false
       - key: SUPABASE_USE_AUTH
         value: "false"
+      - key: EVENT_START_AT
+        value: "2026-12-28T10:00:00+05:00"

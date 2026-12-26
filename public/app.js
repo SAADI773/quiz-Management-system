@@ -16,6 +16,7 @@ let siteInfo = {
   title: 'General Knowledge Quiz Competition',
   defaultQuestionTimeSec: 7,
   totalQuestions: 50,
+  event: { startAt: '2026-12-28T10:00:00+05:00', forceUnlock: false, unlocked: false, serverNow: Date.now() },
   rounds: [
     { index: 0, name: 'World General Knowledge', description: 'Geography, capitals, natural wonders, and global facts.', total: 10 },
     { index: 1, name: 'Science and Technology', description: 'Physics, chemistry, biology, and modern discoveries.', total: 10 },
@@ -24,6 +25,19 @@ let siteInfo = {
     { index: 4, name: 'Sports, Organisations and Miscellaneous', description: 'Athletics, global institutions, games, and rapid-fire trivia.', total: 10 },
   ],
 };
+let infoClockOffset = 0;
+
+function eventTimeParts(startAt) {
+  const target = Date.parse(startAt || '2026-12-28T10:00:00+05:00');
+  const diff = Math.max(0, target - (Date.now() + infoClockOffset));
+  const totalSec = Math.floor(diff / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return { diff, days, hours, mins, secs };
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
 
 // ---------- Optional Web Audio Sound FX (zero external files) ----------
 let audioCtx = null;
@@ -318,12 +332,16 @@ function mountPortal(content, rightExtra) {
 
 // ---------- Bootstrap & Router ----------
 if (IS_PORTAL) {
-  api('GET', '/api/info').then((info) => { if (info?.rounds) siteInfo = info; }).catch(() => {});
+  api('GET', '/api/info').then((info) => {
+    if (info?.rounds) siteInfo = info;
+    if (info?.event?.serverNow) infoClockOffset = info.event.serverNow - Date.now();
+  }).catch(() => {});
   window.addEventListener('hashchange', portalRoute);
   portalRoute();
 } else {
   api('GET', '/api/info').then((info) => {
     if (info?.rounds) siteInfo = info;
+    if (info?.event?.serverNow) infoClockOffset = info.event.serverNow - Date.now();
     if (!location.hash || location.hash === '#home') landingView();
   }).catch(() => {});
   window.addEventListener('hashchange', publicRoute);
@@ -342,9 +360,38 @@ function publicRoute() {
 }
 
 // =====================================================================
-// LANDING PAGE (100% public — zero admin references)
+// LANDING PAGE (100% public — 28 Dec countdown, blur gate & team request)
 // =====================================================================
 function landingView() {
+  const ev = siteInfo.event || { startAt: '2026-12-28T10:00:00+05:00', unlocked: false };
+  const isUnlocked = !!ev.unlocked || eventTimeParts(ev.startAt).diff <= 0;
+
+  // Live Event Countdown boxes (Days · Hours · Min · Sec)
+  const dEl = h('strong', null, '00');
+  const hEl = h('strong', null, '00');
+  const mEl = h('strong', null, '00');
+  const sEl = h('strong', null, '00');
+  const gateCdText = h('span', { class: 'pill running' }, 'Counting down…');
+
+  function paintEventCountdown() {
+    const p = eventTimeParts(ev.startAt);
+    dEl.textContent = pad2(p.days);
+    hEl.textContent = pad2(p.hours);
+    mEl.textContent = pad2(p.mins);
+    sEl.textContent = pad2(p.secs);
+    gateCdText.textContent = p.diff > 0
+      ? `⏳ ${p.days}d ${pad2(p.hours)}h ${pad2(p.mins)}m ${pad2(p.secs)}s until launch`
+      : '🎉 Event is Live Now!';
+  }
+  paintEventCountdown();
+
+  const countdownStrip = h('div', { class: 'countdown-bar', 'aria-label': 'Countdown to event launch' },
+    h('div', { class: 'cd-box' }, dEl, h('span', null, 'Days')),
+    h('div', { class: 'cd-box' }, hEl, h('span', null, 'Hours')),
+    h('div', { class: 'cd-box' }, mEl, h('span', null, 'Minutes')),
+    h('div', { class: 'cd-box' }, sEl, h('span', null, 'Seconds')));
+
+  // Hero animated 7s MCQ preview
   const demoQuestions = [
     { q: 'Which planet has the most prominent ring system?', opts: ['Jupiter', 'Uranus', 'Saturn', 'Neptune'], correct: 2, tag: 'Science' },
     { q: 'What is the capital city of Australia?', opts: ['Sydney', 'Canberra', 'Melbourne', 'Perth'], correct: 1, tag: 'World GK' },
@@ -352,8 +399,7 @@ function landingView() {
   ];
   let qIdx = 0;
   let demoSec = siteInfo.defaultQuestionTimeSec || 7;
-
-  const demoTag = h('span', { class: 'pill running' }, `Q1 · ${demoQuestions[0].tag}`);
+  const demoTag = h('span', { class: 'pill running' }, `Live · ${demoQuestions[0].tag}`);
   const demoTimer = h('span', { class: 'pill running' }, `⏱ ${demoSec}s`);
   const demoQ = h('div', { class: 'preview-q' }, demoQuestions[0].q);
   const demoOpts = h('div', { class: 'preview-opts' });
@@ -367,7 +413,9 @@ function landingView() {
         h('b', null, LETTERS[i]), o)));
   }
   paintDemo();
+
   every(() => {
+    paintEventCountdown();
     demoSec--;
     if (demoSec <= 0) {
       qIdx = (qIdx + 1) % demoQuestions.length;
@@ -380,16 +428,19 @@ function landingView() {
   const hero = h('section', { class: 'landing-hero fade-up' },
     h('div', { class: 'container hero-grid' },
       h('div', { class: 'hero-copy' },
-        h('span', { class: 'eyebrow' }, h('span', { class: 'dot-live' }), 'Live 2-Team Trivia Battle'),
+        h('span', { class: 'eyebrow' }, h('span', { class: 'dot-live' }), isUnlocked ? 'Event Live · Quiz Arena Open' : 'Grand Event · 28 December 2026'),
         h('h1', null, 'Think fast. ', h('span', { class: 'grad-text' }, '7 seconds.'), ' Win the crown.'),
-        h('p', { class: 'lead' }, 'Join a real-time head-to-head quiz match with your team passcode. Answer crisp 4-option questions before the clock hits zero and race for the championship.'),
-        h('div', { class: 'hero-cta' },
-          h('a', { class: 'btn gold lg', href: '#join' }, 'Enter Passcode & Play →'),
-          h('button', { class: 'btn ghost lg', type: 'button', onclick: () => scrollToSection('how-it-works') }, 'How It Works')),
+        h('p', { class: 'lead' }, isUnlocked
+          ? 'The arena is officially open! Enter your 1-minute team passcode to join your live head-to-head 4-option quiz match.'
+          : 'The grand two-team quiz championship kicks off on 28 December 2026. Submit your team registration request below to reserve your slot.'),
+        isUnlocked ? null : countdownStrip,
+        h('div', { class: 'hero-cta', style: 'margin-top:24px' },
+          h('button', { class: 'btn gold lg', type: 'button', onclick: () => scrollToSection('register-request') }, 'Request to Register Team →'),
+          h('a', { class: 'btn ghost lg', href: '#join' }, 'Have a 1-Min Code? Join')),
         h('div', { class: 'hero-meta' },
           h('span', null, '⚡ Real-time synced'),
-          h('span', null, '⌨ Keys 1–4 / A–D'),
-          h('span', null, '🏆 Instant winner podium'))),
+          h('span', null, '⏱ 7s per MCQ'),
+          h('span', null, '🏆 28 Dec Launch'))),
       h('div', { class: 'preview-card', 'aria-label': 'Sample live question preview' },
         h('div', { class: 'preview-top' }, demoTag, demoTimer),
         h('div', { class: 'preview-teams', style: 'margin-bottom:12px;justify-content:space-between' },
@@ -399,15 +450,99 @@ function landingView() {
         demoQ,
         demoOpts,
         h('div', { class: 'preview-foot' },
-          h('span', null, 'Auto-locks when both teams answer'),
-          h('span', { class: 'success-text' }, '● Live Preview')))));
+          h('span', null, 'Keys 1–4 or A–D supported'),
+          h('span', { class: 'success-text' }, '● Preview')))));
 
+  // Public Request to Register a Team section (ALWAYS SHARP — never blurred!)
+  const regErr = h('p', { class: 'error', role: 'alert' });
+  const rTeam = h('input', { id: 'reg-team', type: 'text', maxlength: '30', placeholder: 'e.g. Brainiacs United', required: true });
+  const rCap = h('input', { id: 'reg-cap', type: 'text', maxlength: '40', placeholder: 'Captain full name', required: true });
+  const rContact = h('input', { id: 'reg-contact', type: 'text', maxlength: '60', placeholder: 'Email or WhatsApp number', required: true });
+  const rNote = h('input', { id: 'reg-note', type: 'text', maxlength: '200', placeholder: 'Optional: team members or message' });
+  const rSubmit = h('button', { class: 'btn gold lg full', type: 'submit' }, 'Submit Team Registration Request →');
+  const regFormBox = h('div');
+
+  const regForm = h('form', {
+    class: 'stack',
+    onsubmit: async (evSubmit) => {
+      evSubmit.preventDefault();
+      regErr.textContent = '';
+      rSubmit.disabled = true;
+      rSubmit.textContent = 'Submitting…';
+      try {
+        const res = await api('POST', '/api/register-request', {
+          teamName: rTeam.value,
+          captainName: rCap.value,
+          contact: rContact.value,
+          note: rNote.value,
+        });
+        showToast('Team request received!', 'ok');
+        regFormBox.replaceChildren(
+          h('div', { class: 'stack center', style: 'padding:18px 8px' },
+            h('div', { style: 'font-size:2.6rem' }, '✅'),
+            h('h3', null, `Request Submitted for ${res.registration.teamName}!`),
+            h('p', { class: 'muted', style: 'margin:0' }, 'Your registration request is now pending review. When your match is ready, you will receive a 6-character passcode that stays active for 1 minute.'),
+            h('a', { class: 'btn teal sm', href: '#join', style: 'margin:6px auto 0' }, 'Go to Passcode Entry →')));
+      } catch (e) {
+        regErr.textContent = e.message;
+        rSubmit.disabled = false;
+        rSubmit.textContent = 'Submit Team Registration Request →';
+      }
+    },
+  },
+  h('div', { class: 'two-col' },
+    h('label', { for: 'reg-team' }, 'Team Name', rTeam),
+    h('label', { for: 'reg-cap' }, 'Captain Name', rCap)),
+  h('label', { for: 'reg-contact' }, 'Contact (Email or WhatsApp)', rContact),
+  h('label', { for: 'reg-note' }, 'Team Members / Note (optional)', rNote),
+  regErr,
+  rSubmit);
+  regFormBox.append(regForm);
+
+  const registerSection = h('section', { class: 'reg-section', id: 'register-request' },
+    h('div', { class: 'container' },
+      h('div', { class: 'reg-card' },
+        h('div', { class: 'stack-sm' },
+          h('span', { class: 'eyebrow', style: 'width:fit-content' }, 'Open for 28 December'),
+          h('h2', { style: 'font-size:clamp(1.7rem,3vw,2.4rem)' }, 'Request to Register Your Team'),
+          h('p', { class: 'muted', style: 'margin:0' }, 'Spots are limited for the 28 December QuizArena event. Send your team details now — once approved, the organizer will share a 1-minute passcode for your match.'),
+          h('ul', { class: 'checklist' },
+            h('li', null, h('b', null, '1'), h('div', null, h('strong', null, 'Submit Team Request'), 'Share your team name, captain name, and contact info.')),
+            h('li', null, h('b', null, '2'), h('div', null, h('strong', null, 'Receive 1-Min Passcode'), 'When your match is paired, register fast using the 60-second code.')),
+            h('li', null, h('b', null, '3'), h('div', null, h('strong', null, 'Compete Live'), 'Answer 4-option MCQs inside 7 seconds and win the trophy.')))),
+        regFormBox)));
+
+  // ---- Rich Landing Components (BLURRED until 28 Dec launch!) ----
   const stats = h('div', { class: 'container' },
     h('div', { class: 'stats-strip' },
       h('div', { class: 'stat-box' }, h('strong', null, String(siteInfo.totalQuestions)), h('span', null, 'Curated MCQ Questions')),
       h('div', { class: 'stat-box' }, h('strong', null, `${siteInfo.defaultQuestionTimeSec}s`), h('span', null, 'Per Question Timer')),
       h('div', { class: 'stat-box' }, h('strong', null, '4'), h('span', null, 'Answer Choices (A–D)')),
-      h('div', { class: 'stat-box' }, h('strong', null, '2'), h('span', null, 'Teams Head-to-Head'))));
+      h('div', { class: 'stat-box' }, h('strong', null, '1m'), h('span', null, 'Fast Code Check-In'))));
+
+  const prizes = h('section', { class: 'section' },
+    h('div', { class: 'container' },
+      h('div', { class: 'section-head' },
+        h('span', { class: 'eyebrow' }, 'Awards & Glory'),
+        h('h2', null, 'Compete for the championship podium'),
+        h('p', null, 'Every second counts — speed and precision decide who takes home top honors.')),
+      h('div', { class: 'prizes-grid' },
+        h('div', { class: 'prize-card gold-tier' }, h('div', { class: 'prize-emoji' }, '🏆'), h('h3', null, 'Champion Trophy'), h('p', null, 'Highest total score across all live MCQ rounds claims the QuizArena crown.')),
+        h('div', { class: 'prize-card' }, h('div', { class: 'prize-emoji' }, '⚡'), h('h3', null, 'Fastest Thinker'), h('p', null, 'Tie-breaker honor awarded to the team with the quickest cumulative response time.')),
+        h('div', { class: 'prize-card' }, h('div', { class: 'prize-emoji' }, '🥈'), h('h3', null, 'Runner-Up Recognition'), h('p', null, 'Featured match highlights and full round-by-round performance breakdown.')))));
+
+  const schedule = h('section', { class: 'section', id: 'schedule' },
+    h('div', { class: 'container' },
+      h('div', { class: 'section-head' },
+        h('span', { class: 'eyebrow' }, '28 December Schedule'),
+        h('h2', null, 'Event timeline'),
+        h('p', null, 'A fast, tightly paced live competition from check-in to final verdict.')),
+      h('div', { class: 'timeline' },
+        h('div', { class: 'tl-item' }, h('b', null, 'Before 28 Dec'), h('h4', null, 'Team Requests'), h('p', null, 'Captains submit registration requests right here on the landing page.')),
+        h('div', { class: 'tl-item' }, h('b', null, 'Check-In'), h('h4', null, '1-Min Passcode'), h('p', null, 'Host pairs two teams and sends a 60-second expiring room code.')),
+        h('div', { class: 'tl-item' }, h('b', null, 'Phase 1'), h('h4', null, 'Opening Rounds'), h('p', null, 'World GK, Science & Tech, and Pakistan General Knowledge.')),
+        h('div', { class: 'tl-item' }, h('b', null, 'Phase 2'), h('h4', null, '7s Rapid Finale'), h('p', null, 'History, Literature, Sports & high-pressure bonus MCQs.')),
+        h('div', { class: 'tl-item' }, h('b', null, 'Finale'), h('h4', null, 'Winner Podium'), h('p', null, 'Instant scoring, mark review, and champion announcement.')))));
 
   const highlights = h('section', { class: 'section' },
     h('div', { class: 'container' },
@@ -432,8 +567,8 @@ function landingView() {
         h('h2', null, 'From passcode to trophy in 4 steps'),
         h('p', null, 'Built to be effortless on phones, tablets, and laptops with zero downloads required.')),
       h('div', { class: 'steps-grid' },
-        stepCard('1', 'Get Your Passcode', 'Your quiz organizer shares a unique 6-character passcode for your match room.'),
-        stepCard('2', 'Enter Dashboard', 'Open the Join Dashboard, type the passcode, and pick a unique name for your team.'),
+        stepCard('1', 'Request Your Slot', 'Submit your team registration request so the host can approve and schedule your match.'),
+        stepCard('2', 'Use 1-Min Passcode', 'Enter the 6-character code and exact team name inside the 60-second check-in window.'),
         stepCard('3', 'Beat the 7s Clock', 'Each question displays 4 options (A–D). Click or press keys 1–4 before time runs out.'),
         stepCard('4', 'Celebrate Victory', 'Watch the live scoreboard update and see the winning team crowned at the finale.'))));
 
@@ -450,14 +585,37 @@ function landingView() {
           h('p', null, r.description || 'Rapid-fire multiple choice questions.'),
           h('span', { class: 'round-count' }, `${r.total} MCQ Questions`))))));
 
+  const faq = h('section', { class: 'section' },
+    h('div', { class: 'container' },
+      h('div', { class: 'section-head' },
+        h('span', { class: 'eyebrow' }, 'FAQ'),
+        h('h2', null, 'Frequently asked questions')),
+      h('div', { class: 'faq-list' },
+        h('details', { class: 'faq-item' }, h('summary', null, 'Why does the passcode expire in 1 minute?'), h('p', null, 'To keep matches secure and ensure both teams are ready at the exact same moment, each generated code stays valid for 60 seconds. If it expires, ask the organizer for a fresh code.')),
+        h('details', { class: 'faq-item' }, h('summary', null, 'How much time do we get per question?'), h('p', null, 'Every live question gives both teams 7 seconds to lock in one of the 4 multiple-choice options (A, B, C, or D).')),
+        h('details', { class: 'faq-item' }, h('summary', null, 'What happens if both teams answer early?'), h('p', null, 'As soon as both teams lock in their choices, the question locks immediately and reveals the correct answer with live response times.')),
+        h('details', { class: 'faq-item' }, h('summary', null, 'When does the full event page unlock?'), h('p', null, 'The full showcase unlocks automatically on 28 December 2026 when the countdown reaches zero. You can still submit your team registration request above right now!')))));
+
   const cta = h('div', { class: 'container' },
     h('div', { class: 'cta-banner' },
-      h('h2', null, 'Got your match passcode?'),
-      h('p', null, 'Jump into the Join Dashboard, claim your team slot, and get ready for the 7-second countdown.'),
+      h('h2', null, 'Got your 1-minute passcode?'),
+      h('p', null, 'Jump into the Join Dashboard, enter your exact registered team name, and get ready for the 7-second countdown.'),
       h('div', { class: 'row', style: 'justify-content:center' },
         h('a', { class: 'btn gold lg', href: '#join' }, 'Open Join Dashboard →'))));
 
-  mountPublic('home', [hero, stats, highlights, howItWorks, rounds, cta]);
+  const blurGate = h('div', { class: 'blur-gate' + (isUnlocked ? '' : ' is-locked') },
+    h('div', { class: 'blur-inner' }, stats, prizes, schedule, highlights, howItWorks, rounds, faq, cta),
+    !isUnlocked ? h('div', { class: 'blur-overlay' },
+      h('div', { class: 'blur-card stack-sm' },
+        h('div', { class: 'blur-lock-icon' }, '🔒'),
+        h('div', null, gateCdText),
+        h('h2', { style: 'font-size:clamp(1.6rem,3vw,2.2rem);margin-top:6px' }, 'Full Arena Unlocks 28 December'),
+        h('p', { class: 'muted', style: 'margin:4px 0 14px' }, 'The event schedule, prizes, round breakdowns, and live features are preview-blurred until launch day. Request your team registration now to secure your spot!'),
+        h('div', { class: 'row', style: 'justify-content:center' },
+          h('button', { class: 'btn gold lg', type: 'button', onclick: () => scrollToSection('register-request') }, 'Request Team Registration ↑'),
+          h('a', { class: 'btn ghost lg', href: '#join' }, 'Enter 1-Min Code')))) : null);
+
+  mountPublic('home', [hero, registerSection, blurGate]);
   window.scrollTo(0, 0);
 }
 
@@ -530,10 +688,9 @@ function joinDashboardView() {
     h('h3', null, 'Match Rules'),
     h('p', { class: 'muted', style: 'margin:0;font-size:.9rem' }, 'Quick checklist before your competition kicks off.'),
     h('ul', { class: 'checklist' },
-      h('li', null, h('b', null, '⏱'), h('div', null, h('strong', null, '7-Second Countdown'), 'Every question runs a synchronized countdown ring. Answer before it hits zero!')),
-      h('li', null, h('b', null, '🎯'), h('div', null, h('strong', null, '4 Options (A–D)'), 'Tap or click an option, or press keyboard keys 1–4 / A–D for instant speed.')),
-      h('li', null, h('b', null, '🔒'), h('div', null, h('strong', null, 'First Lock Counts'), 'Your first selection locks immediately so stay sharp before clicking.')),
-      h('li', null, h('b', null, '📡'), h('div', null, h('strong', null, 'Live Progression'), 'Keep this tab open — new questions appear automatically the moment they launch.'))));
+      h('li', null, h('b', null, '⏱'), h('div', null, h('strong', null, '1-Minute Passcode Window'), 'Each match passcode stays valid for 60 seconds after the host generates it.')),
+      h('li', null, h('b', null, '🏷️'), h('div', null, h('strong', null, 'Exact Registered Name'), 'Type your exact registered team name to claim your slot.')),
+      h('li', null, h('b', null, '⚡'), h('div', null, h('strong', null, '7-Second MCQ Rounds'), '4 options (A–D) per question — click or press keys 1–4 / A–D.'))));
 
   mountPublic('join', h('div', { class: 'wrap' },
     h('div', { class: 'dash-head fade-up' },
@@ -891,9 +1048,13 @@ function supabaseBanner(status, token, onReload) {
 
 function portalListView(token) {
   const dbSlot = h('div');
+  const eventSlot = h('div');
+  const reqSlot = h('div', { class: 'stack-sm' });
   const list = h('div', { class: 'stack-sm' });
   const err = h('p', { class: 'error', role: 'alert' });
-  const name = h('input', { id: 'room-name', type: 'text', maxlength: '60', placeholder: 'e.g. Grand Finale 2026' });
+  const t1Input = h('input', { id: 'reg-t1', type: 'text', maxlength: '30', placeholder: 'e.g. Falcons', required: true });
+  const t2Input = h('input', { id: 'reg-t2', type: 'text', maxlength: '30', placeholder: 'e.g. Titans', required: true });
+  const name = h('input', { id: 'room-name', type: 'text', maxlength: '60', placeholder: 'e.g. Match 1 — 28 Dec' });
   const qSec = h('input', { id: 'room-sec', type: 'number', min: '3', max: '60', value: String(siteInfo.defaultQuestionTimeSec || 7) });
   const modeSel = h('select', { id: 'room-mode' },
     h('option', { value: 'default' }, `All ${siteInfo.totalQuestions} default MCQ questions (${siteInfo.rounds.length} rounds)`),
@@ -922,25 +1083,31 @@ function portalListView(token) {
       try {
         const r = await api('POST', '/api/admin/rooms', {
           name: name.value,
+          team1Name: t1Input.value,
+          team2Name: t2Input.value,
           questionTimeSec: Number(qSec.value) || 7,
           mode: modeSel.value,
           selectedRounds,
         }, token);
-        showToast('Room created: ' + r.code, 'ok');
+        showToast(`1-Minute Code ${r.code} generated!`, 'ok');
         location.hash = 'room/' + r.code;
       } catch (e) { err.textContent = e.message; }
     },
   },
   h('div', { class: 'row between' },
-    h('h2', null, 'Create New Quiz Room'),
-    h('span', { class: 'pill running' }, '7s Default')),
+    h('h2', null, 'Register Two Teams & Generate 1-Min Code'),
+    h('span', { class: 'pill running' }, 'Expires in 60s')),
+  h('p', { class: 'muted', style: 'margin:0;font-size:.88rem' }, 'Enter both team names (or click "Use as T1/T2" from the requests below). A 6-character passcode will be generated and stay valid for exactly 1 minute.'),
   h('div', { class: 'two-col' },
-    h('label', { for: 'room-name' }, 'Quiz Name (optional)', name),
+    h('label', { for: 'reg-t1' }, 'Team 1 Name (Coral)', t1Input),
+    h('label', { for: 'reg-t2' }, 'Team 2 Name (Teal)', t2Input)),
+  h('div', { class: 'two-col' },
+    h('label', { for: 'room-name' }, 'Match Name (optional)', name),
     h('label', { for: 'room-sec' }, 'Seconds per Question (3–60)', qSec)),
   h('label', { for: 'room-mode' }, 'Question Set', modeSel),
   roundsBox,
   err,
-  h('button', { class: 'btn gold lg', type: 'submit' }, 'Create Room & Generate Passcode →'));
+  h('button', { class: 'btn gold lg', type: 'submit' }, 'Register Both Teams & Generate 1-Min Code →'));
 
   async function loadStatus() {
     try {
@@ -949,23 +1116,79 @@ function portalListView(token) {
     } catch { /* ignore */ }
   }
 
+  async function loadEvent() {
+    try {
+      const ev = await api('GET', '/api/admin/event', null, token);
+      const toggleBtn = h('button', {
+        class: 'btn ' + (ev.forceUnlock ? 'danger' : 'teal') + ' sm',
+        onclick: async () => {
+          try {
+            await api('POST', '/api/admin/event', { forceUnlock: !ev.forceUnlock }, token);
+            showToast(!ev.forceUnlock ? 'Landing page unlocked!' : 'Blur preview lock enabled', 'ok');
+            loadEvent();
+          } catch (e) { showToast(e.message, 'err'); }
+        },
+      }, ev.forceUnlock ? 'Re-enable Blur Lock' : 'Unlock Landing Page Now');
+      eventSlot.replaceChildren(h('div', { class: 'event-bar' },
+        h('div', { class: 'stack-sm', style: 'gap:2px' },
+          h('div', { class: 'row', style: 'gap:8px' },
+            h('span', { class: 'pill ' + (ev.unlocked ? 'finished' : 'lobby') }, ev.unlocked ? 'Landing Page: Unlocked' : 'Landing Page: Blur Locked'),
+            h('strong', { style: 'font-size:.92rem' }, `Launch: ${new Date(ev.startAt).toLocaleString()}`)),
+          h('span', { class: 'dim', style: 'font-size:.82rem' }, 'The landing page stays blurred with countdown until 28 Dec 2026 unless you unlock it early.')),
+        toggleBtn));
+    } catch { /* ignore */ }
+  }
+
+  async function loadRequests() {
+    try {
+      const { registrations } = await api('GET', '/api/admin/registrations', null, token);
+      if (!registrations.length) {
+        reqSlot.replaceChildren(h('div', { class: 'card center muted', style: 'font-size:.9rem' }, 'No user team registration requests yet. Requests submitted on the landing page will appear here.'));
+        return;
+      }
+      reqSlot.replaceChildren(...registrations.map((r) =>
+        h('div', { class: 'req-card ' + r.status },
+          h('div', { style: 'flex:1;min-width:220px' },
+            h('div', { class: 'row', style: 'gap:8px;margin-bottom:4px' },
+              h('strong', { style: 'font-size:1.05rem' }, r.teamName),
+              h('span', { class: 'pill ' + (r.status === 'approved' ? 'finished' : r.status === 'rejected' ? 'running' : 'lobby') }, r.status)),
+            h('div', { class: 'muted', style: 'font-size:.86rem' }, `Captain: ${r.captainName} · Contact: ${r.contact}`),
+            r.note ? h('div', { class: 'dim', style: 'font-size:.82rem;margin-top:2px' }, r.note) : null),
+          h('div', { class: 'row', style: 'gap:6px' },
+            h('button', { class: 'btn ghost sm', onclick: () => { t1Input.value = r.teamName; t1Input.focus(); showToast(`Filled Team 1: ${r.teamName}`, 'ok'); } }, 'Use T1'),
+            h('button', { class: 'btn ghost sm', onclick: () => { t2Input.value = r.teamName; t2Input.focus(); showToast(`Filled Team 2: ${r.teamName}`, 'ok'); } }, 'Use T2'),
+            r.status !== 'approved' ? h('button', { class: 'btn teal sm', onclick: async () => { await api('POST', `/api/admin/registrations/${r.id}/status`, { status: 'approved' }, token); loadRequests(); } }, 'Approve') : null,
+            r.status !== 'rejected' ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('POST', `/api/admin/registrations/${r.id}/status`, { status: 'rejected' }, token); loadRequests(); } }, 'Reject') : null,
+            h('button', { class: 'btn danger sm', onclick: async () => { await api('DELETE', `/api/admin/registrations/${r.id}`, null, token); loadRequests(); } }, 'Del')))));
+    } catch { /* ignore */ }
+  }
+
   async function loadRooms() {
     try {
       const { rooms } = await api('GET', '/api/admin/rooms', null, token);
       if (!rooms.length) {
-        list.replaceChildren(h('div', { class: 'card center muted' }, 'No quiz rooms yet. Create one above to generate a passcode.'));
+        list.replaceChildren(h('div', { class: 'card center muted' }, 'No quiz rooms yet. Register two teams above to generate a 1-minute code.'));
         return;
       }
-      list.replaceChildren(...rooms.map((r) => h('a', { class: 'room-card', href: '#room/' + r.code },
-        h('div', { class: 'stack-sm', style: 'gap:4px' },
-          h('div', { class: 'row' }, h('span', { class: 'codechip' }, r.code), r.name ? h('strong', null, r.name) : null),
-          h('span', { class: 'muted', style: 'font-size:.88rem' },
-            `${r.teams.length ? r.teams.map((t) => t.name).join(' vs ') : 'Waiting for teams'} · ${r.totalQuestions} Qs · ${r.questionTimeSec}s/Q`)),
-        h('span', { class: 'pill ' + r.status }, r.status === 'lobby' ? 'Lobby' : r.status === 'running' ? 'Live' : 'Finished'))));
+      list.replaceChildren(...rooms.map((r) => {
+        const expLeft = r.codeExpiresAt ? Math.max(0, Math.ceil((r.codeExpiresAt - Date.now()) / 1000)) : null;
+        const label = r.expectedTeams?.length === 2 ? r.expectedTeams.join(' vs ') : (r.teams.length ? r.teams.map((t) => t.name).join(' vs ') : 'Open room');
+        return h('a', { class: 'room-card', href: '#room/' + r.code },
+          h('div', { class: 'stack-sm', style: 'gap:4px' },
+            h('div', { class: 'row' },
+              h('span', { class: 'codechip' }, r.code),
+              r.name ? h('strong', null, r.name) : null,
+              expLeft !== null && r.status === 'lobby' && r.teams.length < 2
+                ? h('span', { class: 'pill ' + (expLeft > 0 ? 'running' : '') }, expLeft > 0 ? `⏱ ${expLeft}s left` : 'Code Expired')
+                : null),
+            h('span', { class: 'muted', style: 'font-size:.88rem' },
+              `${label} · ${r.teams.length}/2 joined · ${r.totalQuestions} Qs · ${r.questionTimeSec}s/Q`)),
+          h('span', { class: 'pill ' + r.status }, r.status === 'lobby' ? 'Lobby' : r.status === 'running' ? 'Live' : 'Finished'));
+      }));
     } catch (e) { if (e.status === 401) portalSignOut(); }
   }
 
-  const loadAll = () => { loadStatus(); loadRooms(); };
+  const loadAll = () => { loadStatus(); loadEvent(); loadRequests(); loadRooms(); };
   const outBtn = h('div', { class: 'header-actions' },
     soundButton(),
     h('button', { class: 'btn ghost sm', onclick: portalSignOut }, 'Sign Out'));
@@ -974,13 +1197,17 @@ function portalListView(token) {
     h('div', { class: 'dash-head' },
       h('span', { class: 'eyebrow' }, 'Host Console'),
       h('h1', null, 'Competition Dashboard'),
-      h('p', null, 'Manage rooms, custom 4-option MCQ questions, live 7-second pacing, and Supabase storage.')),
+      h('p', null, 'Review registration requests, pair two teams, generate 1-minute expiring passcodes, and run live 7-second MCQ quizzes.')),
     dbSlot,
+    eventSlot,
     create,
+    h('h2', { style: 'margin:32px 0 12px' }, 'Team Registration Requests'),
+    reqSlot,
     h('h2', { style: 'margin:32px 0 12px' }, 'Your Quiz Rooms'),
     list), outBtn);
   loadAll();
-  every(loadRooms, 5000);
+  every(loadRooms, 4000);
+  every(loadRequests, 8000);
 }
 
 function portalRoomView(code, token) {
@@ -990,6 +1217,8 @@ function portalRoomView(code, token) {
   let ringCtrl = null;
   let editingQ = null;
   let showAddForm = false;
+  let expBannerEl = null;
+  let expTimeEl = null;
 
   const outBtn = h('div', { class: 'header-actions' },
     soundButton(),
@@ -1071,6 +1300,27 @@ function portalRoomView(code, token) {
       },
     }, 'Copy Passcode');
 
+    const shareBtn = isLobby ? h('button', {
+      class: 'btn teal sm',
+      onclick: async () => {
+        const pair = room.expectedTeams?.length === 2 ? `${room.expectedTeams[0]} vs ${room.expectedTeams[1]}` : 'your quiz match';
+        const msg = `QuizArena Match: ${pair}\nOpen: ${location.origin}/#join\nPasscode: ${room.code}\nUse your exact registered team name within 1 minute!`;
+        try { await navigator.clipboard.writeText(msg); showToast('Invite message copied for sharing!', 'ok'); }
+        catch { showToast('Copy failed — share code ' + room.code); }
+      },
+    }, 'Copy Share Invite') : null;
+
+    const regenBtn = isLobby && room.teams.length < 2 ? h('button', {
+      class: 'btn ghost sm',
+      onclick: async () => {
+        try {
+          const res = await api('POST', `/api/admin/rooms/${code}/regenerate-code`, {}, token);
+          showToast(`New 1-min code: ${res.code}`, 'ok');
+          location.hash = 'room/' + res.code;
+        } catch (e) { await showAlert('Failed', e.message); }
+      },
+    }, 'Regenerate 1-Min Code') : null;
+
     const topHero = h('div', { class: 'code-hero' },
       h('div', { class: 'stack-sm', style: 'gap:8px' },
         h('div', { class: 'row' },
@@ -1081,6 +1331,8 @@ function portalRoomView(code, token) {
         h('span', { class: 'muted', style: 'font-size:.9rem' }, 'Teams open ', h('strong', { style: 'color:#fff' }, `${location.origin}/#join`), ' and enter this passcode.')),
       h('div', { class: 'row' },
         copyBtn,
+        shareBtn,
+        regenBtn,
         isLobby ? h('button', {
           class: 'btn gold lg',
           disabled: teams.length !== 2 || !total,
@@ -1104,6 +1356,28 @@ function portalRoomView(code, token) {
         }, 'Delete')));
 
     const sections = [topHero];
+
+    // Live 1-Minute Passcode Expiry Banner (in lobby)
+    expBannerEl = null;
+    expTimeEl = null;
+    if (isLobby && (room.codeExpiresAt || room.expectedTeams?.length === 2)) {
+      const bothIn = teams.length >= 2;
+      expTimeEl = h('span', { class: 'expiry-time' }, bothIn ? '✓ Both Ready' : '60s');
+      expBannerEl = h('div', { class: 'expiry-banner' + (bothIn ? ' complete' : '') },
+        h('div', null,
+          h('strong', null, bothIn ? 'Both teams registered within the window!' : '1-Minute Team Registration Passcode'),
+          h('div', { class: 'muted', style: 'font-size:.86rem' },
+            room.expectedTeams?.length === 2
+              ? `Reserved for: ${room.expectedTeams[0]} vs ${room.expectedTeams[1]}`
+              : 'Share this passcode with both teams before the timer runs out.')),
+        expTimeEl);
+      if (!bothIn && room.codeExpiresAt) {
+        const leftSec = Math.max(0, Math.ceil((room.codeExpiresAt - (Date.now() + offset)) / 1000));
+        expTimeEl.textContent = leftSec > 0 ? `${leftSec}s left` : 'EXPIRED';
+        expBannerEl.className = 'expiry-banner' + (leftSec <= 0 ? ' expired' : '');
+      }
+      sections.push(expBannerEl);
+    }
 
     if (isRunning && curQ) {
       ringCtrl = makeRingTimer(room.questionTimeSec);
@@ -1156,15 +1430,23 @@ function portalRoomView(code, token) {
     }
 
     if (isLobby) {
+      const exp = room.expectedTeams || [];
       sections.push(h('div', { class: 'card stack-sm' },
         h('div', { class: 'row between' },
-          h('h2', null, 'Teams Joined'),
-          h('span', { class: 'muted', style: 'font-size:.88rem' }, `${teams.length} of 2`)),
+          h('h2', null, 'Teams Registration Status'),
+          h('span', { class: 'muted', style: 'font-size:.88rem' }, `${teams.length} of 2 registered`)),
         h('div', { class: 'slots' }, [0, 1].map((i) => {
-          const t = teams[i];
-          return h('div', { class: `slot t${i + 1}` + (t ? ' filled' : '') },
-            h('small', null, `Team ${i + 1}`),
-            t ? h('strong', null, t.name) : h('span', { class: 'dim' }, 'Waiting to join…'));
+          const expectedName = exp[i];
+          const joinedTeam = expectedName
+            ? teams.find((t) => t.name.toLowerCase() === expectedName.toLowerCase())
+            : teams[i];
+          return h('div', { class: `slot t${i + 1}` + (joinedTeam ? ' filled' : '') },
+            h('small', null, `Team ${i + 1}${joinedTeam ? ' · ✓ Registered' : ' · ⏳ Waiting'}`),
+            joinedTeam
+              ? h('strong', null, joinedTeam.name)
+              : expectedName
+                ? h('span', { class: 'muted', style: 'font-weight:700;font-size:1.2rem' }, `${expectedName} (pending code)`)
+                : h('span', { class: 'dim' }, 'Waiting to join…'));
         }))));
     }
 
@@ -1277,7 +1559,13 @@ function portalRoomView(code, token) {
   }
 
   every(() => {
-    if (!lastData || !ringCtrl) return;
+    if (!lastData) return;
+    if (expBannerEl && expTimeEl && lastData.room.status === 'lobby' && lastData.teams.length < 2 && lastData.room.codeExpiresAt) {
+      const leftSec = Math.max(0, Math.ceil((lastData.room.codeExpiresAt - (Date.now() + offset)) / 1000));
+      expTimeEl.textContent = leftSec > 0 ? `${leftSec}s left` : 'EXPIRED';
+      expBannerEl.className = 'expiry-banner' + (leftSec <= 0 ? ' expired' : '');
+    }
+    if (!ringCtrl) return;
     if (lastData.room.status !== 'running' || lastData.room.questionPhase !== 'active' || !lastData.room.questionDeadline) return;
     const leftMs = lastData.room.questionDeadline - (Date.now() + offset);
     ringCtrl.update(leftMs, lastData.room.questionTimeSec * 1000, leftMs <= 0);
