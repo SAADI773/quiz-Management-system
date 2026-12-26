@@ -3,7 +3,7 @@ services:
     name: quiz-arena
     runtime: node
     plan: free
-    branch: test_project
+    branch: main
     buildCommand: npm install --omit=dev
     startCommand: node server.js
     healthCheckPath: /api/health

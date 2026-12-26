@@ -162,14 +162,21 @@ async function pruneAdminSessions() {
 
 async function loadStateFromSupabase() {
   if (!configured) return null;
-  const [rooms, questions, teams, answers, registrations, settings] = await Promise.all([
+  const [roomsR, questionsR, teamsR, answersR, registrationsR, settingsR] = await Promise.allSettled([
     rest('quiz_rooms?select=*&archived=eq.false&order=created_at.desc'),
     rest('quiz_questions?select=*&order=number.asc'),
     rest('quiz_teams?select=*&order=joined_at.asc'),
     rest('quiz_answers?select=*'),
-    rest('quiz_registrations?select=*&order=created_at.desc').catch(() => []),
-    rest('quiz_settings?select=*').catch(() => []),
+    rest('quiz_registrations?select=*&order=created_at.desc'),
+    rest('quiz_settings?select=*'),
   ]);
+  const rooms         = roomsR.status         === 'fulfilled' ? roomsR.value         : [];
+  const questions     = questionsR.status     === 'fulfilled' ? questionsR.value     : [];
+  const teams         = teamsR.status         === 'fulfilled' ? teamsR.value         : [];
+  const answers       = answersR.status       === 'fulfilled' ? answersR.value       : [];
+  const registrations = registrationsR.status === 'fulfilled' ? registrationsR.value : [];
+  const settings      = settingsR.status      === 'fulfilled' ? settingsR.value      : [];
+  if (roomsR.status !== 'fulfilled') console.error('Supabase quiz_rooms load failed:', roomsR.reason?.message);
 
   const map = {};
   for (const r of rooms || []) {

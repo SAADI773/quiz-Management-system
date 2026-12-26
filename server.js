@@ -43,13 +43,18 @@ const supabase = require('./supabase');
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_EMAIL    = String(process.env.ADMIN_EMAIL    || '').trim().toLowerCase();
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
-// Secret route: set ADMIN_ROUTE in .env — keep it unguessable.
-const ADMIN_ROUTE    = String(process.env.ADMIN_ROUTE    || 'saad-console-94k7').trim().replace(/^\/+|\/+$/g, '');
+// ADMIN_ROUTE must be set — no hardcoded fallback so it can't leak from source code.
+if (!process.env.ADMIN_ROUTE) {
+  console.error('FATAL: ADMIN_ROUTE is not set in environment. Set it in .env or your host env vars.');
+  process.exit(1);
+}
+const ADMIN_ROUTE = String(process.env.ADMIN_ROUTE).trim().replace(/^\/+|\/+$/g, '');
 const DATA_DIR       = process.env.DATA_DIR || path.join(__dirname, 'data');
 const STATE_FILE     = path.join(DATA_DIR, 'state.json');
 const BANK_FILE      = path.join(DATA_DIR, 'question_bank.json');
 const PUBLIC_DIR     = path.join(__dirname, 'public');
 
+const IS_DEV = String(process.env.NODE_ENV || 'development') !== 'production';
 const ANSWER_GRACE_MS  = 1200;
 const MAX_ANSWER_LEN   = 300;
 const CODE_CHARS       = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -59,7 +64,13 @@ const VIEWER_TTL_MS    = 2 * 3600 * 1000;   // 2-hour viewer inactivity prune
 const DEFAULT_QUESTION_TIME_SEC_FALLBACK = 7;
 
 // ---------- question bank (default questions.json + local bank) ----------
-const quizFile = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
+let quizFile;
+try {
+  quizFile = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
+} catch (e) {
+  console.error('FATAL: Could not read questions.json:', e.message);
+  process.exit(1);
+}
 const DEFAULT_QUESTION_TIME_SEC = Number(quizFile.defaultQuestionTimeSec) || DEFAULT_QUESTION_TIME_SEC_FALLBACK;
 const QUESTIONS = [];
 const ROUNDS = [];
@@ -669,7 +680,30 @@ function newCode() {
   throw new Error('Could not make a unique room code');
 }
 
-// ---------- Viewer session management ----------
+// ---------- Login rate limiting: 10 attempts per IP per 15 minutes ----------
+const loginAttempts = new Map(); // ipKey -> { count, resetAt }
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX = 10;
+function checkLoginRateLimit(req) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  let entry = loginAttempts.get(ip);
+  if (!entry || entry.resetAt < now) {
+    entry = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    loginAttempts.set(ip, entry);
+  }
+  entry.count++;
+  if (entry.count > LOGIN_MAX) throw new HttpError(429, `Too many login attempts. Try again in ${Math.ceil((entry.resetAt - now) / 60000)} minute(s).`);
+}
+function clearLoginRateLimit(req) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+  loginAttempts.delete(ip);
+}
+// Prune rate limit table every 30 minutes
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of loginAttempts) { if (v.resetAt < now) loginAttempts.delete(k); }
+}, 30 * 60 * 1000);
 function getOrCreateViewerRoom(roomCode) {
   if (!viewerSessions.has(roomCode)) viewerSessions.set(roomCode, new Map());
   return viewerSessions.get(roomCode);
@@ -907,12 +941,13 @@ async function handleApi(req, res, url) {
 
   // ── Admin: login ────────────────────────────────────────────────────
   if (method === 'POST' && p === '/api/admin/login') {
+    checkLoginRateLimit(req);
     const b = await readBody(req);
     const email    = String(b.email    || '').trim().toLowerCase();
     const password = String(b.password || '');
 
     if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
-      throw new HttpError(500, 'Admin credentials not configured. Set ADMIN_EMAIL and ADMIN_PASSWORD in .env.');
+      throw new HttpError(500, 'Admin credentials not configured. Set ADMIN_EMAIL and ADMIN_PASSWORD in environment.');
     }
 
     let ok = false;
@@ -924,14 +959,14 @@ async function handleApi(req, res, url) {
     }
 
     if (!ok) {
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 600));
       throw new HttpError(401, 'Invalid admin email or password.');
     }
 
+    clearLoginRateLimit(req);
     const token = rid(24);
     const exp = Date.now() + ADMIN_TTL;
     adminTokens.set(token, { exp, email });
-    // Persist session to Supabase so it survives a server restart
     if (supabase.configured) supabase.saveAdminSession(token, email, exp, ipHash(req)).catch(() => {});
     return send(res, 200, { token, email });
   }
@@ -1533,8 +1568,10 @@ function serveStatic(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  // Add CORS headers for local development
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // CORS: wildcard only in local dev, locked to same-origin in production
+  const origin = req.headers.origin || '';
+  const allowOrigin = IS_DEV ? '*' : origin;
+  if (allowOrigin) res.setHeader('Access-Control-Allow-Origin', allowOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -1554,10 +1591,9 @@ if (require.main === module) {
   initSupabase().finally(() => {
     server.listen(PORT, () => {
       console.log(`QuizArena v2 running on http://localhost:${PORT}`);
-      console.log(`Admin portal: http://localhost:${PORT}/${ADMIN_ROUTE}`);
-      console.log(`Viewer URL:   http://localhost:${PORT}/watch/<ROOM_CODE>`);
+      if (IS_DEV) console.log(`Admin portal: http://localhost:${PORT}/${ADMIN_ROUTE}`);
       if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
-        console.warn('Warning: ADMIN_EMAIL / ADMIN_PASSWORD not set in .env');
+        console.warn('Warning: ADMIN_EMAIL / ADMIN_PASSWORD not set in environment');
       }
     });
   });
