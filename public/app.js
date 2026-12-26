@@ -248,3 +248,162 @@ function scrollToSection(id) {
   if (el) el.scrollIntoView({ behavior: 'smooth' });
   else location.hash = 'home';
 }
+
+// =====================================================================
+// MAIN APPLICATION INITIALIZATION
+// =====================================================================
+
+// Load site info from API
+async function loadSiteInfo() {
+  try {
+    const data = await api('GET', '/api/info');
+    if (data.title) siteInfo.title = data.title;
+    if (data.defaultQuestionTimeSec) siteInfo.defaultQuestionTimeSec = data.defaultQuestionTimeSec;
+    if (data.totalQuestions) siteInfo.totalQuestions = data.totalQuestions;
+    if (data.event) {
+      siteInfo.event = data.event;
+      infoClockOffset = data.event.serverNow - Date.now();
+    }
+    if (data.rounds && Array.isArray(data.rounds)) siteInfo.rounds = data.rounds;
+  } catch (err) {
+    console.warn('Could not load site info:', err.message);
+  }
+}
+
+// Render public home page
+function renderHome() {
+  const ev = siteInfo.event;
+  const time = eventTimeParts(ev.startAt);
+  
+  let heroContent;
+  if (ev.unlocked || ev.forceUnlock) {
+    heroContent = h('div', { class: 'hero' },
+      h('h1', null, siteInfo.title),
+      h('p', { class: 'lead' }, 'Live two‑team quiz competition with real‑time scoreboards, countdown timers, and head‑to‑head battles.'),
+      h('div', { class: 'hero-actions' },
+        h('a', { class: 'btn gold lg', href: '#join' }, 'Join Dashboard'),
+        h('a', { class: 'btn ghost lg', href: '#home', onclick: (e) => { e.preventDefault(); scrollToSection('rounds'); } }, 'Explore Rounds')));
+  } else {
+    heroContent = h('div', { class: 'hero locked' },
+      h('h1', null, 'QuizArena Launch'),
+      h('p', { class: 'lead' }, 'A fast‑paced general‑knowledge competition is coming soon.'),
+      h('div', { class: 'countdown' },
+        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.days)), h('span', null, 'Days')),
+        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.hours)), h('span', null, 'Hours')),
+        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.mins)), h('span', null, 'Minutes')),
+        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.secs)), h('span', null, 'Seconds'))),
+      h('p', { class: 'muted small' }, 'Launching ', h('strong', null, new Date(ev.startAt).toLocaleString())));
+  }
+  
+  const roundsSection = h('section', { id: 'rounds', class: 'section rounds' },
+    h('div', { class: 'section-header' },
+      h('h2', null, 'Quiz Rounds'),
+      h('p', { class: 'section-sub' }, `${siteInfo.rounds.length} rounds, ${siteInfo.totalQuestions} questions, ${siteInfo.defaultQuestionTimeSec}‑second countdown`)),
+    h('div', { class: 'rounds-grid' },
+      ...siteInfo.rounds.map((r) =>
+        h('div', { class: 'round-card' },
+          h('div', { class: 'round-icon' }, ROUND_ICONS[r.index] || '📋'),
+          h('h3', null, r.name),
+          h('p', null, r.description),
+          h('div', { class: 'round-meta' },
+            h('span', { class: 'pill' }, `${r.total} questions`),
+            h('span', { class: 'pill accent' }, `Round ${r.index + 1}`))))));
+  
+  mountPublic('home', h('div', null, heroContent, roundsSection));
+}
+
+// Render join dashboard
+function renderJoin() {
+  const content = h('div', { class: 'join-dashboard' },
+    h('div', { class: 'dashboard-header' },
+      h('h2', null, 'Join Dashboard'),
+      h('p', null, 'Enter a room code to join a live quiz or watch as a spectator.')),
+    h('div', { class: 'join-form' },
+      h('input', { 
+        type: 'text', 
+        id: 'room-code', 
+        placeholder: 'Enter room code (e.g., ABC123)', 
+        maxlength: 6,
+        autocomplete: 'off',
+        onkeydown: (e) => { if (e.key === 'Enter') joinRoom(); }
+      }),
+      h('button', { class: 'btn gold', onclick: joinRoom }, 'Join Room'),
+      h('button', { class: 'btn ghost', onclick: () => showAlert('Spectator Mode', 'Enter a room code and click "Join as Viewer" from the room page to watch without participating.') }, 'Join as Viewer')));
+  
+  mountPublic('join', content);
+}
+
+function joinRoom() {
+  const codeInput = document.getElementById('room-code');
+  const code = (codeInput?.value || '').trim().toUpperCase();
+  if (!code || code.length < 3) {
+    showAlert('Invalid Code', 'Please enter a valid room code (at least 3 characters).');
+    return;
+  }
+  window.location.href = `/${code}`;
+}
+
+// Handle hash routing
+function handleHashChange() {
+  const hash = window.location.hash.slice(1) || 'home';
+  stopAll();
+  
+  if (IS_PORTAL) {
+    // Admin portal logic would go here
+    mountPortal(h('div', { class: 'portal-message' },
+      h('h2', null, 'Admin Console'),
+      h('p', null, 'Please log in to access the admin dashboard.')));
+  } else if (IS_VIEWER) {
+    // Viewer portal logic would go here
+    mountViewer(h('div', { class: 'viewer-message' },
+      h('h2', null, 'Spectator View'),
+      h('p', null, `Watching room: ${VIEWER_ROOM}`)));
+  } else {
+    // Public site routing
+    if (hash === 'home' || hash === '') {
+      renderHome();
+    } else if (hash === 'join') {
+      renderJoin();
+    } else {
+      // Assume it's a room code
+      window.location.href = `/${hash}`;
+    }
+  }
+}
+
+// Initialize the application
+async function init() {
+  try {
+    await loadSiteInfo();
+    
+    // Check if we're on an admin or viewer page
+    if (IS_PORTAL || IS_VIEWER) {
+      // Special portal pages will handle their own routing
+      handleHashChange();
+    } else {
+      // Public site - set up hash navigation
+      window.addEventListener('hashchange', handleHashChange);
+      handleHashChange();
+    }
+    
+    // Initialize Lucide icons
+    if (window.lucide) {
+      window.lucide.createIcons();
+    }
+  } catch (err) {
+    console.error('Failed to initialize app:', err);
+    app.innerHTML = `
+      <div class="error-state">
+        <h2>Application Error</h2>
+        <p>Failed to load the quiz application. Please refresh the page.</p>
+        <button class="btn gold" onclick="window.location.reload()">Reload</button>
+      </div>`;
+  }
+}
+
+// Start the application when DOM is ready
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
