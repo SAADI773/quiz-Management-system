@@ -1,85 +1,46 @@
 'use strict';
-// QuizArena v2 — Public Player Website + Secret Host Portal + Viewer/Spectator Portal
-const app       = document.getElementById('app');
-const dlg       = document.getElementById('dlg');
+/* QuizArena front-end
+   - Public site: home, rounds, team registration, join with room code, live team arena
+   - Spectator: /watch/<CODE>
+   - Host console: secret route injected by the server (window.__ADMIN_PORTAL__)
+     Admin dashboard with quiz/room management, question bank CRUD,
+     live controls, registrations and event settings.
+   No credentials or secret paths are hard-coded in this file. */
+
+const app = document.getElementById('app');
+const dlg = document.getElementById('dlg');
 const toastRoot = document.getElementById('toast-root');
-const IS_PORTAL  = window.__ADMIN_PORTAL__ === true;
-const IS_VIEWER  = window.__VIEWER_PORTAL__ === true;
-const PORTAL_PATH   = window.__ADMIN_PATH__ || '';
-const VIEWER_ROOM   = window.__VIEWER_ROOM__ || '';
-const TEAM_KEY      = 'quiz.team';
-const PORTAL_KEY    = 'quiz.portal.token';
+const IS_PORTAL = window.__ADMIN_PORTAL__ === true;
+const IS_VIEWER = window.__VIEWER_PORTAL__ === true;
+const PORTAL_PATH = window.__ADMIN_PATH__ || '';
+const VIEWER_ROOM = (window.__VIEWER_ROOM__ || '').toUpperCase();
+const TEAM_KEY = 'quiz.team.token';
+const TEAM_CODE_KEY = 'quiz.team.code';
+const PORTAL_KEY = 'quiz.portal.token';
 const PORTAL_EMAIL_KEY = 'quiz.portal.email';
-const VIEWER_KEY    = 'quiz.viewer.token';
-const VIEWER_CODE_KEY = 'quiz.viewer.code';
-const SOUND_KEY     = 'quiz.sound';
+const VIEWER_KEY = 'quiz.viewer.token';
+const SOUND_KEY = 'quiz.sound';
 const LETTERS = ['A', 'B', 'C', 'D'];
-const ROUND_ICONS = ['🌍', '🔬', '🏛️', '📚', '🏆'];
+const ROUND_ICONS = ['🌍', '🔬', '🏛️', '📚', '🏆', '🧠', '🎯', '⚡'];
 
 let siteInfo = {
   title: 'General Knowledge Quiz Competition',
   defaultQuestionTimeSec: 7,
   totalQuestions: 50,
-  event: { startAt: '2026-12-28T10:00:00+05:00', forceUnlock: false, unlocked: false, serverNow: Date.now() },
-  rounds: [
-    { index: 0, name: 'World General Knowledge',              description: 'Geography, capitals, natural wonders, and global facts.',          total: 10 },
-    { index: 1, name: 'Science and Technology',               description: 'Physics, chemistry, biology, and modern discoveries.',             total: 10 },
-    { index: 2, name: 'Pakistan General Knowledge',           description: 'National heritage, history, geography, and iconic landmarks.',     total: 10 },
-    { index: 3, name: 'History and Literature',               description: 'Turning points in world history and timeless literary classics.',  total: 10 },
-    { index: 4, name: 'Sports, Organisations and Miscellaneous', description: 'Athletics, global institutions, games, and rapid-fire trivia.',total: 10 },
-  ],
+  pendingRequestsCount: 0,
+  event: { startAt: null, forceUnlock: false, unlocked: true, serverNow: Date.now() },
+  rounds: [],
 };
-let infoClockOffset = 0;
+let clockOffset = 0; // serverNow - Date.now()
+const nowServer = () => Date.now() + clockOffset;
 
-// ---------- Countdown ----------
-function eventTimeParts(startAt) {
-  const target = Date.parse(startAt || '2026-12-28T10:00:00+05:00');
-  const diff   = Math.max(0, target - (Date.now() + infoClockOffset));
-  const totalSec = Math.floor(diff / 1000);
-  return { diff, days: Math.floor(totalSec / 86400), hours: Math.floor((totalSec % 86400) / 3600), mins: Math.floor((totalSec % 3600) / 60), secs: totalSec % 60 };
-}
-function pad2(n) { return String(n).padStart(2, '0'); }
-function fmtSec(ms) { if (!ms) return '—'; return (ms / 1000).toFixed(1) + 's'; }
-function fmtDate(ts) { return ts ? new Date(ts).toLocaleString() : '—'; }
-
-// ---------- Sound FX ----------
-let audioCtx = null;
-function isSoundOn() { return localStorage.getItem(SOUND_KEY) !== 'off'; }
-function toggleSound() {
-  const next = isSoundOn() ? 'off' : 'on';
-  localStorage.setItem(SOUND_KEY, next);
-  showToast(next === 'on' ? 'Sound effects enabled' : 'Sound effects muted', 'ok');
-  return next === 'on';
-}
-function tone(freq, dur, type = 'sine', gainVal = 0.08, delay = 0) {
-  if (!isSoundOn()) return;
-  try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, audioCtx.currentTime + delay);
-    g.gain.setValueAtTime(gainVal, audioCtx.currentTime + delay);
-    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + delay + dur);
-    osc.connect(g); g.connect(audioCtx.destination);
-    osc.start(audioCtx.currentTime + delay); osc.stop(audioCtx.currentTime + delay + dur);
-  } catch { /* ignore */ }
-}
-const sfx = {
-  tick:    () => tone(880, 0.055, 'triangle', 0.05),
-  lock:    () => { tone(523, 0.09, 'sine', 0.08, 0); tone(659, 0.12, 'sine', 0.07, 0.06); },
-  correct: () => { tone(523, 0.14, 'triangle', 0.09, 0); tone(659, 0.14, 'triangle', 0.09, 0.09); tone(784, 0.28, 'triangle', 0.1, 0.18); },
-  wrong:   () => { tone(240, 0.2, 'sawtooth', 0.05, 0); tone(185, 0.28, 'sawtooth', 0.045, 0.14); },
-  win:     () => { [523,659,784,1046].forEach((f, i) => tone(f, 0.26, 'triangle', 0.09, i * 0.11)); },
-};
-
-// ---------- DOM helpers ----------
+/* ---------------- DOM helpers ---------------- */
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') e.className = v;
-    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v === true ? '' : v);
   }
   for (const kid of kids.flat(Infinity)) {
@@ -88,322 +49,1164 @@ function h(tag, attrs, ...kids) {
   }
   return e;
 }
-function svgEl(tag, attrs, ...kids) {
-  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs || {})) { if (v != null) e.setAttribute(k, String(v)); }
-  kids.forEach((k) => { if (k) e.append(k); });
-  return e;
+function field(labelText, input, hint) {
+  return h('label', null, labelText, input, hint ? h('span', { class: 'dim', style: 'font-weight:400;font-size:.82rem' }, hint) : null);
 }
-function showToast(message, kind = '') {
+function textInput(attrs) { return h('input', { type: 'text', autocomplete: 'off', ...(attrs || {}) }); }
+function showToast(message, kind) {
   if (!toastRoot) return;
-  const el = h('div', { class: 'toast ' + kind }, message);
+  const el = h('div', { class: 'toast ' + (kind || '') }, message);
   toastRoot.append(el);
-  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .2s'; setTimeout(() => el.remove(), 220); }, 2800);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .2s'; setTimeout(() => el.remove(), 220); }, 3200);
+}
+function askConfirm(title, msg, okLabel, danger) {
+  return new Promise((resolve) => {
+    if (!dlg) return resolve(window.confirm(title + '\n' + msg));
+    dlg.replaceChildren(h('div', null,
+      h('h3', null, title), h('p', null, msg),
+      h('div', { class: 'row', style: 'justify-content:flex-end' },
+        h('button', { class: 'btn ghost', onclick: () => { dlg.close(); resolve(false); } }, 'Cancel'),
+        h('button', { class: 'btn ' + (danger ? 'danger' : 'gold'), onclick: () => { dlg.close(); resolve(true); } }, okLabel || 'Confirm'))));
+    dlg.showModal();
+  });
 }
 async function api(method, url, body, token) {
   const r = await fetch(url, {
     method,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body != null && method !== 'GET' ? JSON.stringify(body) : undefined,
   });
   let data = {};
   try { data = await r.json(); } catch { /* empty */ }
-  if (!r.ok) { const err = new Error(data.error || 'Request failed'); err.status = r.status; throw err; }
+  if (!r.ok) { const err = new Error(data.error || 'Request failed (' + r.status + ')'); err.status = r.status; throw err; }
   return data;
 }
+
+/* cleanup registry (intervals, SSE, listeners) */
 const cleanups = [];
-function every(fn, ms)  { const id = setInterval(fn, ms); cleanups.push(() => clearInterval(id)); return id; }
-function listenKey(fn) { document.addEventListener('keydown', fn); cleanups.push(() => document.removeEventListener('keydown', fn)); }
+function every(fn, ms) { const id = setInterval(fn, ms); cleanups.push(() => clearInterval(id)); return id; }
 function connectSSE(url, onMsg) {
-  const es = new EventSource(url);
+  let es;
+  try { es = new EventSource(url); } catch { return null; }
   es.onmessage = onMsg;
+  es.onerror = () => { /* browser auto-reconnects; polling fallback covers gaps */ };
   cleanups.push(() => es.close());
   return es;
 }
-function stopAll() { cleanups.splice(0).forEach((f) => { try { f(); } catch {} }); }
+function stopAll() { cleanups.splice(0).forEach((f) => { try { f(); } catch { /* ignore */ } }); }
 
-// ---------- Dialog helpers ----------
-function askConfirm(title, msg, okLabel = 'Confirm', danger = false) {
-  return new Promise((resolve) => {
-    if (!dlg) return resolve(false);
-    dlg.replaceChildren(
-      h('div', { class: 'dlg-body' },
-        h('h3', null, title),
-        h('p', null, msg),
-        h('div', { class: 'dlg-row' },
-          h('button', { class: 'btn ghost', onclick: () => { dlg.close(); resolve(false); } }, 'Cancel'),
-          h('button', { class: 'btn ' + (danger ? 'danger' : 'gold'), onclick: () => { dlg.close(); resolve(true); } }, okLabel))));
-    dlg.showModal();
-  });
+/* sound */
+let audioCtx = null;
+const isSoundOn = () => localStorage.getItem(SOUND_KEY) !== 'off';
+function tone(freq, dur, delay) {
+  if (!isSoundOn()) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = freq; o.type = 'triangle';
+    const t = audioCtx.currentTime + (delay || 0);
+    g.gain.setValueAtTime(0.07, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + dur);
+  } catch { /* ignore */ }
 }
-function showAlert(title, msg) {
-  return new Promise((resolve) => {
-    if (!dlg) return resolve();
-    dlg.replaceChildren(
-      h('div', { class: 'dlg-body' },
-        h('h3', null, title),
-        h('p', null, msg),
-        h('div', { class: 'dlg-row' },
-          h('button', { class: 'btn gold', onclick: () => { dlg.close(); resolve(); } }, 'OK'))));
-    dlg.showModal();
-  });
-}
-
-// ---------- SVG ring timer ----------
-function makeRingTimer(totalSec) {
-  const R = 36, C = 2 * Math.PI * R;
-  const circle = svgEl('circle', { cx: 44, cy: 44, r: R, fill: 'none', stroke: 'var(--gold)', 'stroke-width': 6, 'stroke-dasharray': C, 'stroke-dashoffset': 0, 'stroke-linecap': 'round', style: 'transform:rotate(-90deg);transform-origin:44px 44px;transition:stroke-dashoffset .1s linear,stroke .2s' });
-  const label  = svgEl('text', { x: 44, y: 50, 'text-anchor': 'middle', fill: '#fff', 'font-size': 18, 'font-weight': 700, 'font-family': 'var(--display)' }, String(totalSec));
-  const svg    = svgEl('svg', { width: 88, height: 88, 'aria-hidden': 'true' }, circle, label);
-  const root   = h('div', { class: 'ring-timer' }, svg);
-  const strip  = h('div', { class: 'timer-strip' }, h('i'));
-  function update(leftMs, limitMs, locked) {
-    const frac   = locked ? 0 : Math.max(0, Math.min(1, leftMs / limitMs));
-    const sec    = Math.ceil(leftMs / 1000);
-    const offset = C * (1 - frac);
-    circle.style.strokeDashoffset = offset;
-    label.textContent = locked ? '✓' : (sec > 0 ? String(sec) : '0');
-    const color = locked ? 'var(--good)' : frac > 0.5 ? 'var(--gold)' : frac > 0.25 ? '#f97316' : 'var(--bad)';
-    circle.style.stroke = color;
-    root.className = 'ring-timer' + (locked ? ' locked' : frac <= 0.25 ? ' urgent' : frac <= 0.5 ? ' warn' : '');
-    strip.firstElementChild.style.width = (frac * 100) + '%';
-    strip.firstElementChild.style.background = color;
-    return sec;
-  }
-  return { root, strip, update };
-}
-
-// ---------- Sound toggle button ----------
+const sfx = {
+  lock: () => { tone(523, .1, 0); tone(659, .14, .07); },
+  correct: () => { tone(523, .14, 0); tone(659, .14, .09); tone(784, .28, .18); },
+  wrong: () => { tone(240, .2, 0); tone(185, .28, .14); },
+  win: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, .26, i * .11)),
+};
 function soundButton() {
-  const btn = h('button', { class: 'btn ghost sm icon-btn', title: 'Toggle sound', onclick: () => {
-    const on = toggleSound();
-    btn.textContent = on ? '🔊' : '🔇';
-  }}, isSoundOn() ? '🔊' : '🔇');
+  const btn = h('button', { class: 'btn ghost sm icon-btn', title: 'Toggle sound', 'aria-label': 'Toggle sound' }, isSoundOn() ? '🔊' : '🔇');
+  btn.addEventListener('click', () => {
+    localStorage.setItem(SOUND_KEY, isSoundOn() ? 'off' : 'on');
+    btn.textContent = isSoundOn() ? '🔊' : '🔇';
+  });
   return btn;
 }
+const pad2 = (n) => String(n).padStart(2, '0');
+const fmtDate = (ts) => (ts ? new Date(ts).toLocaleString() : '—');
+const statusPill = (s) => h('span', { class: 'pill ' + (s || '') }, s || '—');
 
-// =====================================================================
-// SHELL LAYOUTS
-// =====================================================================
-function publicHeader(active, rightExtra) {
-  return h('header', { class: 'site-header' },
-    h('div', { class: 'header-inner' },
-      h('a', { class: 'brand', href: '#home' },
-        h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '⚡'),
-        h('span', null, 'Quiz', h('em', null, 'Arena'))),
-      h('nav', { class: 'site-nav' },
-        h('ul', null,
-          h('li', null, h('a', { href: '#home',      class: active === 'home' ? 'active' : '' }, 'Home')),
-          h('li', null, h('a', { href: '#home',      class: '', onclick: (e) => { e.preventDefault(); scrollToSection('rounds'); } }, 'Quiz Rounds')),
-          h('li', null, h('a', { href: '#join',      class: active === 'join' ? 'active' : '' }, 'Join Dashboard')))),
-      rightExtra || h('div', { class: 'header-actions' }, soundButton())));
+/* ---------------- Shells ---------------- */
+function brand(href, badge) {
+  return h('a', { class: 'brand', href },
+    h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '⚡'),
+    h('span', null, 'Quiz', h('em', null, 'Arena'),
+      badge ? h('span', { class: 'pill custom', style: 'margin-left:8px;vertical-align:middle' }, badge) : null));
+}
+function publicHeader(active) {
+  const link = (href, label, key) => h('li', null, h('a', { href, class: 'nav-link' + (active === key ? ' active' : '') }, label));
+  return h('header', { class: 'site-header' }, h('div', { class: 'header-inner' },
+    brand('#home'),
+    h('nav', { class: 'site-nav', 'aria-label': 'Main' }, h('ul', { class: 'nav-links', style: 'list-style:none;margin:0;padding:0' },
+      link('#home', 'Home', 'home'), link('#join', 'Join Quiz', 'join'),
+      link('#watch', 'Watch Live', 'watch'), link('#register', 'Register Team', 'register'))),
+    h('div', { class: 'header-actions' }, soundButton(),
+      h('a', { class: 'btn gold sm', href: '#join' }, '▶ Join with Code'))));
 }
 function publicFooter() {
-  return h('footer', { class: 'site-footer' },
-    h('div', { class: 'footer-inner' },
-      h('div', { class: 'footer-cols' },
-        h('div', { class: 'footer-col' },
-          h('div', { class: 'brand' }, h('span', { class: 'brand-mark' }, '⚡'), h('span', null, 'Quiz', h('em', null, 'Arena'))),
-          h('p', { class: 'muted', style: 'font-size:.88rem;margin:8px 0 0' }, 'Real-time two-team MCQ competitions.')),
-        h('div', { class: 'footer-col' },
-          h('h4', null, 'Navigation'),
-          h('ul', null,
-            h('li', null, h('a', { href: '#home' }, 'Home')),
-            h('li', null, h('a', { href: '#home', onclick: (e) => { e.preventDefault(); scrollToSection('rounds'); } }, 'Quiz Rounds')),
-            h('li', null, h('a', { href: '#join' }, 'Join Dashboard')))),
-        h('div', { class: 'footer-col' },
-          h('h4', null, 'Format'),
-          h('ul', null,
-            h('li', null, `${siteInfo.rounds.length} Knowledge Rounds`),
-            h('li', null, `${siteInfo.defaultQuestionTimeSec}-Second Countdown`),
-            h('li', null, '4 Options (A–D) MCQ'),
-            h('li', null, 'Live Real-Time Sync')))),
-      h('div', { class: 'footer-bottom' },
-        h('span', null, `© ${new Date().getFullYear()} QuizArena. All rights reserved.`),
-        h('span', null, 'Built for fast, fair, head-to-head competitions'))));
+  return h('footer', { class: 'site-footer' }, h('div', { class: 'container' },
+    h('div', { class: 'footer-grid three' },
+      h('div', { class: 'footer-col' }, brand('#home'),
+        h('p', { class: 'footer-desc' }, 'Real-time two-team MCQ competitions with live scoring and a host-controlled arena.')),
+      h('div', { class: 'footer-col' }, h('h4', null, 'Play'), h('ul', null,
+        h('li', null, h('a', { href: '#join' }, 'Join with room code')),
+        h('li', null, h('a', { href: '#watch' }, 'Watch as spectator')),
+        h('li', null, h('a', { href: '#register' }, 'Register your team')))),
+      h('div', { class: 'footer-col' }, h('h4', null, 'Format'), h('ul', null,
+        h('li', null, siteInfo.rounds.length + ' knowledge rounds'),
+        h('li', null, siteInfo.defaultQuestionTimeSec + '-second countdown'),
+        h('li', null, '4 options (A–D) per question'),
+        h('li', null, 'Live real-time sync')))),
+    h('div', { class: 'footer-bottom' },
+      h('span', null, '© ' + new Date().getFullYear() + ' QuizArena. All rights reserved.'),
+      h('span', null, 'Built for fast, fair, head-to-head competitions'))));
 }
-function mountPublic(activeNav, content, rightExtra, opts = {}) {
-  app.replaceChildren(publicHeader(activeNav, rightExtra), h('main', { class: 'main' }, content), opts.hideFooter ? null : publicFooter());
+function mountPublic(active, content) {
+  app.replaceChildren(publicHeader(active), h('main', { class: 'main fade-up' }, content), publicFooter());
+  window.scrollTo({ top: 0 });
 }
 function mountPortal(content, rightExtra) {
-  const header = h('header', { class: 'site-header' },
-    h('div', { class: 'header-inner' },
-      h('a', { class: 'brand', href: PORTAL_PATH },
-        h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '⚡'),
-        h('span', null, 'Quiz', h('em', null, 'Arena'), ' ', h('span', { class: 'pill custom', style: 'font-size:.66rem;vertical-align:middle;margin-left:6px' }, 'Console'))),
-      rightExtra || h('div', { class: 'header-actions' }, soundButton(), h('a', { class: 'btn ghost sm', href: '/' }, 'Public Site'))));
-  app.replaceChildren(header, h('main', { class: 'main' }, content));
+  const header = h('header', { class: 'site-header' }, h('div', { class: 'header-inner' },
+    brand(PORTAL_PATH || '#overview', 'Admin Dashboard'),
+    rightExtra || h('div', { class: 'header-actions' }, soundButton(), h('a', { class: 'btn ghost sm', href: '/' }, 'Public Site'))));
+  app.replaceChildren(header, h('main', { class: 'main fade-up' }, content));
 }
-function mountViewer(content) {
-  const header = h('header', { class: 'site-header' },
-    h('div', { class: 'header-inner' },
-      h('a', { class: 'brand', href: '/' },
-        h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '⚡'),
-        h('span', null, 'Quiz', h('em', null, 'Arena'), ' ', h('span', { class: 'pill lobby', style: 'font-size:.66rem;vertical-align:middle;margin-left:6px' }, 'Spectator'))),
-      h('div', { class: 'header-actions' }, soundButton())));
-  app.replaceChildren(header, h('main', { class: 'main' }, content));
+function loadingView(text) {
+  return h('div', { class: 'wrap narrow center' }, h('p', { class: 'eyebrow' }, 'QuizArena'), h('h1', { style: 'margin-top:14px' }, text || 'Loading…'));
 }
-function scrollToSection(id) {
-  const el = document.getElementById(id);
-  if (el) el.scrollIntoView({ behavior: 'smooth' });
-  else location.hash = 'home';
+function errorCard(message, retryHash) {
+  return h('div', { class: 'wrap narrow' }, h('div', { class: 'card stack' },
+    h('h2', null, 'Something went wrong'), h('p', { class: 'error' }, message),
+    retryHash ? h('a', { class: 'btn gold', href: retryHash }, 'Try again') : null));
 }
 
-// =====================================================================
-// MAIN APPLICATION INITIALIZATION
-// =====================================================================
-
-// Load site info from API
+/* ---------------- Public: home ---------------- */
 async function loadSiteInfo() {
   try {
-    const data = await api('GET', '/api/info');
-    if (data.title) siteInfo.title = data.title;
-    if (data.defaultQuestionTimeSec) siteInfo.defaultQuestionTimeSec = data.defaultQuestionTimeSec;
-    if (data.totalQuestions) siteInfo.totalQuestions = data.totalQuestions;
-    if (data.event) {
-      siteInfo.event = data.event;
-      infoClockOffset = data.event.serverNow - Date.now();
-    }
-    if (data.rounds && Array.isArray(data.rounds)) siteInfo.rounds = data.rounds;
-  } catch (err) {
-    console.warn('Could not load site info:', err.message);
-  }
+    const d = await api('GET', '/api/info');
+    siteInfo = { ...siteInfo, ...d };
+    if (d.event && d.event.serverNow) clockOffset = d.event.serverNow - Date.now();
+  } catch { /* keep defaults */ }
 }
-
-// Render public home page
+function countdownParts(startAt) {
+  const diff = Math.max(0, (Date.parse(startAt || '') || 0) - nowServer());
+  const s = Math.floor(diff / 1000);
+  return { days: Math.floor(s / 86400), hours: Math.floor((s % 86400) / 3600), mins: Math.floor((s % 3600) / 60), secs: s % 60 };
+}
 function renderHome() {
-  const ev = siteInfo.event;
-  const time = eventTimeParts(ev.startAt);
-  
-  let heroContent;
-  if (ev.unlocked || ev.forceUnlock) {
-    heroContent = h('div', { class: 'hero' },
-      h('h1', null, siteInfo.title),
-      h('p', { class: 'lead' }, 'Live two‑team quiz competition with real‑time scoreboards, countdown timers, and head‑to‑head battles.'),
-      h('div', { class: 'hero-actions' },
-        h('a', { class: 'btn gold lg', href: '#join' }, 'Join Dashboard'),
-        h('a', { class: 'btn ghost lg', href: '#home', onclick: (e) => { e.preventDefault(); scrollToSection('rounds'); } }, 'Explore Rounds')));
-  } else {
-    heroContent = h('div', { class: 'hero locked' },
-      h('h1', null, 'QuizArena Launch'),
-      h('p', { class: 'lead' }, 'A fast‑paced general‑knowledge competition is coming soon.'),
-      h('div', { class: 'countdown' },
-        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.days)), h('span', null, 'Days')),
-        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.hours)), h('span', null, 'Hours')),
-        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.mins)), h('span', null, 'Minutes')),
-        h('div', { class: 'time-unit' }, h('span', { class: 'num' }, pad2(time.secs)), h('span', null, 'Seconds'))),
-      h('p', { class: 'muted small' }, 'Launching ', h('strong', null, new Date(ev.startAt).toLocaleString())));
-  }
-  
-  const roundsSection = h('section', { id: 'rounds', class: 'section rounds' },
-    h('div', { class: 'section-header' },
-      h('h2', null, 'Quiz Rounds'),
-      h('p', { class: 'section-sub' }, `${siteInfo.rounds.length} rounds, ${siteInfo.totalQuestions} questions, ${siteInfo.defaultQuestionTimeSec}‑second countdown`)),
-    h('div', { class: 'rounds-grid' },
-      ...siteInfo.rounds.map((r) =>
-        h('div', { class: 'round-card' },
-          h('div', { class: 'round-icon' }, ROUND_ICONS[r.index] || '📋'),
-          h('h3', null, r.name),
-          h('p', null, r.description),
-          h('div', { class: 'round-meta' },
-            h('span', { class: 'pill' }, `${r.total} questions`),
-            h('span', { class: 'pill accent' }, `Round ${r.index + 1}`))))));
-  
-  mountPublic('home', h('div', null, heroContent, roundsSection));
+  const ev = siteInfo.event || {};
+  const locked = ev.startAt && !ev.unlocked && !ev.forceUnlock;
+  const cd = h('div', { class: 'countdown-bar', id: 'cd-bar' });
+  const paintCd = () => {
+    const t = countdownParts(ev.startAt);
+    cd.replaceChildren(...[['Days', t.days], ['Hours', t.hours], ['Minutes', t.mins], ['Seconds', t.secs]]
+      .map(([label, v]) => h('div', { class: 'cd-box' }, h('strong', null, pad2(v)), h('span', null, label))));
+  };
+  if (locked) { paintCd(); every(paintCd, 1000); }
+
+  const preview = h('div', { class: 'preview-card', 'aria-hidden': 'true' },
+    h('div', { class: 'preview-top' }, h('span', { class: 'pill running' }, '● Live'), h('span', { class: 'muted' }, 'Question 12 / ' + siteInfo.totalQuestions)),
+    h('div', { class: 'preview-teams' },
+      h('div', { class: 'mini-score t1' }, 'Falcons · 8'), h('div', { class: 'mini-score t2' }, 'Titans · 7')),
+    h('div', { class: 'preview-timer-bar' }, h('i', { style: 'width:62%' })),
+    h('p', { class: 'preview-q' }, 'Which planet is known as the Red Planet?'),
+    h('div', { class: 'preview-opts' },
+      ...['Venus', 'Mars', 'Jupiter', 'Saturn'].map((o, i) =>
+        h('div', { class: 'preview-opt ' + 'abcd'[i] + (i === 1 ? ' picked' : '') }, h('b', null, LETTERS[i]), o))),
+    h('div', { class: 'preview-foot muted' }, siteInfo.defaultQuestionTimeSec + ' seconds · fastest correct answer wins the point'));
+
+  const hero = h('section', { class: 'landing-hero' }, h('div', { class: 'container hero-grid' },
+    h('div', { class: 'hero-copy' },
+      h('span', { class: 'eyebrow' }, h('span', { class: 'dot-live' }), locked ? 'Launching soon' : 'Live two-team quiz'),
+      h('h1', null, siteInfo.title, h('br'), h('span', { class: 'grad-text' }, 'Head to head. Seconds to answer.')),
+      h('p', { class: 'lead' }, 'Two teams, ' + siteInfo.totalQuestions + ' MCQs across ' + siteInfo.rounds.length +
+        ' rounds, and a ' + siteInfo.defaultQuestionTimeSec + '-second countdown on every question. Join with the room code your host gives you.'),
+      locked ? h('div', { class: 'stack' }, cd, h('p', { class: 'muted' }, 'Launching ', h('strong', null, fmtDate(Date.parse(ev.startAt))))) : null,
+      h('div', { class: 'hero-cta', style: 'margin-top:22px' },
+        h('a', { class: 'btn gold lg', href: '#join' }, '▶ Join Quiz'),
+        h('a', { class: 'btn ghost lg', href: '#watch' }, '👀 Watch Live'),
+        h('a', { class: 'btn ghost lg', href: '#register' }, 'Register Team')),
+      h('div', { class: 'hero-meta' },
+        h('span', null, '⏱ ' + siteInfo.defaultQuestionTimeSec + 's per question'),
+        h('span', null, '❓ ' + siteInfo.totalQuestions + ' questions'),
+        h('span', null, '👥 2 teams'))),
+    preview));
+
+  const stats = h('div', { class: 'container' }, h('div', { class: 'stats-strip' },
+    ...[[siteInfo.defaultQuestionTimeSec + 's', 'Question timer'], [String(siteInfo.totalQuestions), 'Questions per game'],
+        [String(siteInfo.rounds.length), 'Knowledge rounds'], ['2', 'Teams battle']]
+      .map(([n, l]) => h('div', { class: 'stat-box' }, h('strong', null, n), h('span', null, l)))));
+
+  const rounds = h('section', { class: 'section', id: 'rounds' }, h('div', { class: 'container' },
+    h('div', { class: 'section-head' }, h('h2', null, 'Quiz Rounds'),
+      h('p', null, siteInfo.rounds.length + ' rounds · ' + siteInfo.totalQuestions + ' questions · ' + siteInfo.defaultQuestionTimeSec + '-second countdown')),
+    h('div', { class: 'rounds-grid' }, ...siteInfo.rounds.map((r, i) =>
+      h('div', { class: 'round-card' },
+        h('div', { class: 'round-icon' }, ROUND_ICONS[i] || '📋'),
+        h('h3', null, r.name), h('p', null, r.description || ''),
+        h('div', { class: 'row' }, h('span', { class: 'pill' }, r.total + ' questions'),
+          h('span', { class: 'pill custom' }, 'Round ' + (i + 1))))))));
+
+  const steps = h('section', { class: 'section', style: 'padding-top:0' }, h('div', { class: 'container' },
+    h('div', { class: 'section-head' }, h('h2', null, 'How it works'), h('p', null, 'From room code to champion in four steps')),
+    h('div', { class: 'steps-grid' }, ...[
+      ['Get the code', 'Your host creates a quiz room and shares the 6-character room code with both teams.'],
+      ['Join your team', 'Enter the code and your exact team name. Both teams must join before the quiz starts.'],
+      ['Answer fast', 'Each MCQ gives you ' + siteInfo.defaultQuestionTimeSec + ' seconds. Pick A, B, C or D before time runs out.'],
+      ['Win the arena', 'Correct answers score points, live on the scoreboard. Highest score at the end wins.'],
+    ].map(([t, d], i) => h('div', { class: 'step-card' }, h('div', { class: 'step-num' }, String(i + 1)), h('h3', null, t), h('p', null, d))))));
+
+  const cta = h('section', { class: 'section', style: 'padding-top:0' }, h('div', { class: 'container' },
+    h('div', { class: 'cta-banner card' }, h('h2', null, 'Ready to play?'),
+      h('p', null, 'Have your room code ready, or register your team for the next match.'),
+      h('div', { class: 'row', style: 'justify-content:center' },
+        h('a', { class: 'btn gold lg', href: '#join' }, 'Join with Code'),
+        h('a', { class: 'btn ghost lg', href: '#register' }, 'Register Team')))));
+
+  mountPublic('home', h('div', null, hero, stats, rounds, steps, cta));
 }
 
-// Render join dashboard
+/* ---------------- Public: join / watch / register ---------------- */
 function renderJoin() {
-  const content = h('div', { class: 'join-dashboard' },
-    h('div', { class: 'dashboard-header' },
-      h('h2', null, 'Join Dashboard'),
-      h('p', null, 'Enter a room code to join a live quiz or watch as a spectator.')),
-    h('div', { class: 'join-form' },
-      h('input', { 
-        type: 'text', 
-        id: 'room-code', 
-        placeholder: 'Enter room code (e.g., ABC123)', 
-        maxlength: 6,
-        autocomplete: 'off',
-        onkeydown: (e) => { if (e.key === 'Enter') joinRoom(); }
-      }),
-      h('button', { class: 'btn gold', onclick: joinRoom }, 'Join Room'),
-      h('button', { class: 'btn ghost', onclick: () => showAlert('Spectator Mode', 'Enter a room code and click "Join as Viewer" from the room page to watch without participating.') }, 'Join as Viewer')));
-  
-  mountPublic('join', content);
+  const code = textInput({ class: 'code-input', maxlength: 6, placeholder: 'ABC123', 'aria-label': 'Room code' });
+  const team = textInput({ maxlength: 30, placeholder: 'e.g. Falcons' });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const savedCode = localStorage.getItem(TEAM_CODE_KEY);
+  const submit = async () => {
+    err.textContent = '';
+    const c = code.value.trim().toUpperCase(), name = team.value.trim();
+    if (c.length !== 6) { err.textContent = 'Enter the 6-character room code.'; return; }
+    if (name.length < 2) { err.textContent = 'Enter your team name (exactly as registered).'; return; }
+    try {
+      const d = await api('POST', '/api/join', { code: c, teamName: name });
+      localStorage.setItem(TEAM_KEY, d.token);
+      localStorage.setItem(TEAM_CODE_KEY, d.code);
+      showToast('Joined room ' + d.code + ' as ' + name, 'ok'); sfx.lock();
+      location.hash = 'team';
+    } catch (e) { err.textContent = e.message; }
+  };
+  code.addEventListener('input', () => { code.value = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
+  [code, team].forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); }));
+  mountPublic('join', h('div', { class: 'wrap narrow' },
+    h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, 'Join Dashboard'),
+      h('h1', null, 'Join your quiz'), h('p', null, 'Enter the room code from your host and your exact team name.')),
+    h('div', { class: 'card stack' },
+      field('Room code', code), field('Team name', team), err,
+      h('button', { class: 'btn gold lg full', onclick: submit }, '▶ Join Room'),
+      savedCode && localStorage.getItem(TEAM_KEY)
+        ? h('a', { class: 'btn ghost full', href: '#team' }, '↩ Rejoin room ' + savedCode + ' (saved on this device)') : null,
+      h('p', { class: 'muted center', style: 'margin:0' }, 'Just watching? ', h('a', { href: '#watch' }, 'Join as spectator')))));
+  code.focus();
+}
+function renderWatch() {
+  const code = textInput({ class: 'code-input', maxlength: 6, placeholder: 'ABC123', 'aria-label': 'Room code' });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const submit = () => {
+    const c = code.value.trim().toUpperCase();
+    if (c.length !== 6) { err.textContent = 'Enter the 6-character room code.'; return; }
+    location.href = '/watch/' + c;
+  };
+  code.addEventListener('input', () => { code.value = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
+  code.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  mountPublic('watch', h('div', { class: 'wrap narrow' },
+    h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, 'Spectator Mode'),
+      h('h1', null, 'Watch live'), h('p', null, 'Enter a room code to watch the match and live scoreboard.')),
+    h('div', { class: 'card stack' }, field('Room code', code), err,
+      h('button', { class: 'btn gold lg full', onclick: submit }, '👀 Watch Room'))));
+  code.focus();
+}
+function renderRegister() {
+  const teamName = textInput({ maxlength: 30, placeholder: 'Falcons' });
+  const captain = textInput({ maxlength: 40, placeholder: 'Your name' });
+  const contact = textInput({ maxlength: 60, placeholder: 'Email or WhatsApp number' });
+  const note = h('textarea', { maxlength: 200, placeholder: 'Class / department / anything the host should know (optional)' });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const done = h('div', { class: 'stack' });
+  const submit = async () => {
+    err.textContent = '';
+    try {
+      const d = await api('POST', '/api/register-request', {
+        teamName: teamName.value.trim(), captainName: captain.value.trim(),
+        contact: contact.value.trim(), note: note.value.trim(),
+      });
+      showToast('Registration request sent', 'ok'); sfx.correct();
+      done.replaceChildren(h('div', { class: 'status-banner good' },
+        '✅ Request received for team “' + d.registration.teamName + '” — status: pending. The host will approve it from the admin dashboard.'));
+      [teamName, captain, contact, note].forEach((i) => { i.value = ''; });
+    } catch (e) { err.textContent = e.message; }
+  };
+  mountPublic('register', h('div', { class: 'wrap narrow' },
+    h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, 'Team Registration'),
+      h('h1', null, 'Register your team'), h('p', null, 'Send a request and the host will approve it before your match.')),
+    h('div', { class: 'card stack' },
+      field('Team name *', teamName), field('Captain name *', captain),
+      field('Contact (email / WhatsApp) *', contact), field('Note', note), err, done,
+      h('button', { class: 'btn gold lg full', onclick: submit }, 'Send Registration Request'))));
 }
 
-function joinRoom() {
-  const codeInput = document.getElementById('room-code');
-  const code = (codeInput?.value || '').trim().toUpperCase();
-  if (!code || code.length < 3) {
-    showAlert('Invalid Code', 'Please enter a valid room code (at least 3 characters).');
-    return;
+/* ---------------- Live arena (team + viewer) ---------------- */
+function scoreboard(teams, myTeamId) {
+  const sorted = [...teams].sort((a, b) => b.score - a.score);
+  return h('div', { class: 'arena-hud' }, h('div', { class: 'arena-score-pair' },
+    ...teams.map((t, i) => h('div', { class: 'hud-team t' + (i + 1) + (t.id === myTeamId ? ' me' : '') },
+      h('div', null, h('strong', null, t.name), t.id === myTeamId ? h('span', { class: 'pill custom', style: 'margin-left:8px' }, 'You') : null,
+        h('div', { class: 'muted', style: 'font-size:.82rem' },
+          t.answered + ' answered' + (t.answeredCurrent ? ' · answered this one ✓' : ''))),
+      h('div', { class: 'pts' }, String(t.score))))),
+    sorted.length === 2 && sorted[0].score !== sorted[1].score
+      ? h('p', { class: 'muted center', style: 'margin:10px 0 0' }, '🏆 ' + sorted[0].name + ' is leading')
+      : null);
+}
+function arenaView(state, opts) {
+  /* opts: { myTeamId, onAnswer(optionIndex), readOnly } */
+  const room = state.room, q = state.currentQuestion;
+  const wrap = h('div', { class: 'wrap' });
+  wrap.append(h('div', { class: 'row between', style: 'margin-bottom:16px' },
+    h('div', { class: 'row' }, h('span', { class: 'codechip' }, room.code), statusPill(room.status),
+      room.name ? h('strong', null, room.name) : null),
+    h('span', { class: 'muted' }, 'Question ' + Math.max(0, room.currentIndex + 1) + ' / ' + room.totalQuestions)));
+  wrap.append(scoreboard(state.teams || [], opts.myTeamId));
+
+  if (room.status === 'lobby') {
+    const expected = room.expectedTeams || [];
+    wrap.append(h('div', { class: 'card stack', style: 'margin-top:18px' },
+      h('h2', null, 'Waiting in the lobby…'),
+      h('p', { class: 'muted', style: 'margin:0' }, 'The host will start the quiz when both teams have joined. Share the room code with the other team.'),
+      h('div', { class: 'slots' }, ...[0, 1].map((i) => {
+        const t = (state.teams || [])[i];
+        return h('div', { class: 'slot t' + (i + 1) + (t ? ' filled' : '') },
+          h('small', null, 'Team ' + (i + 1)), h('strong', null, t ? t.name : (expected[i] || 'Waiting…')),
+          h('span', { class: 'muted' }, t ? '✅ Joined' : '⏳ Not joined yet'));
+      }))));
+    return wrap;
   }
-  window.location.href = `/${code}`;
+  if (room.status === 'finished' || !q) {
+    const sorted = [...(state.teams || [])].sort((a, b) => b.score - a.score);
+    const tie = sorted.length === 2 && sorted[0].score === sorted[1].score;
+    wrap.append(h('div', { style: 'margin-top:18px' },
+      h('p', { class: 'verdict' }, tie ? '🤝 It is a tie!' : '🏆 ' + (sorted[0] ? sorted[0].name : '') + ' wins the quiz!'),
+      h('div', { class: 'podium-wrap' }, ...(state.teams || []).map((t, i) =>
+        h('div', { class: 'score-card t' + (i + 1) + (!tie && sorted[0] && t.id === sorted[0].id ? ' win' : '') },
+          h('div', { class: 'badge' }, !tie && sorted[0] && t.id === sorted[0].id ? '🏆 Champion' : 'Team ' + (i + 1)),
+          h('div', { class: 'name' }, t.name),
+          h('div', { class: 'big-num' }, String(t.score), h('small', null, ' pts')),
+          h('div', { class: 'sub' }, t.answered + ' questions answered')))),
+      h('div', { class: 'row', style: 'justify-content:center;margin-top:20px' },
+        h('a', { class: 'btn gold', href: opts.readOnly ? '/' : '#home' }, 'Back to Home'))));
+    return wrap;
+  }
+
+  const isReview = room.questionPhase === 'review';
+  const myPick = q.myOptionIndex != null ? q.myOptionIndex : null;
+  const timerNum = h('span', { id: 'arena-timer-num' }, String(q.timeSec || room.questionTimeSec));
+  const timerBar = h('i', { id: 'arena-timer-bar', style: 'width:100%' });
+  const stage = h('div', { class: 'question-stage', style: 'margin-top:18px' },
+    h('div', { class: 'stage-top' },
+      h('div', { class: 'q-meta' },
+        h('span', { class: 'q-num' }, 'Question ' + q.number + ' · ' + (q.roundName || '')),
+        h('span', { class: 'muted', style: 'font-size:.86rem' },
+          isReview ? 'Answer revealed — waiting for the host' : 'Pick one option before time runs out')),
+      h('div', { class: 'ring-timer' + (isReview ? ' locked' : ''), 'aria-label': 'Time left' },
+        h('div', { class: 'val' }, isReview ? '✓' : timerNum))),
+    h('div', { class: 'timer-strip' }, timerBar),
+    h('h2', { class: 'q-prompt' }, q.q),
+    h('div', { class: 'mcq-grid' }, ...(q.options || []).map((opt, i) => {
+      let cls = 'opt-btn k' + i, tag = null;
+      if (isReview && q.correctIndex === i) { cls += ' correct'; tag = '✓ Correct'; }
+      else if (isReview && myPick === i) { cls += ' wrong'; tag = '✗ Your pick'; }
+      else if (myPick === i) { cls += ' selected'; tag = '✓ Locked in'; }
+      else if (isReview || myPick != null) cls += ' dimmed';
+      const btn = h('button', { class: cls, disabled: opts.readOnly || isReview || myPick != null },
+        h('span', { class: 'opt-key' }, LETTERS[i]), h('span', null, opt),
+        tag ? h('span', { class: 'opt-tag' }, tag) : null);
+      if (!opts.readOnly && opts.onAnswer) btn.addEventListener('click', () => opts.onAnswer(i));
+      return btn;
+    })));
+  if (!opts.readOnly && myPick != null && !isReview) {
+    stage.append(h('div', { class: 'status-banner wait', style: 'margin-top:16px' }, '🔒 Answer locked in. Waiting for the other team / host…'));
+  }
+  if (isReview && !opts.readOnly && myPick != null) {
+    stage.append(h('div', { class: 'status-banner ' + (q.myCorrect ? 'good' : 'bad'), style: 'margin-top:16px' },
+      q.myCorrect ? '🎉 Correct! Well played.' : '❌ Not this time — correct answer is highlighted.'));
+  }
+  wrap.append(stage);
+  return wrap;
+}
+function startArenaTimer(state) {
+  const room = state.room;
+  if (room.status !== 'running' || room.questionPhase !== 'active' || !room.questionDeadline) return;
+  const totalMs = Math.max(1000, room.questionDeadline - (room.questionStartedAt || room.questionDeadline - 7000));
+  const tick = () => {
+    const num = document.getElementById('arena-timer-num');
+    const bar = document.getElementById('arena-timer-bar');
+    if (!num && !bar) return;
+    const left = Math.max(0, room.questionDeadline - nowServer());
+    if (num) num.textContent = String(Math.ceil(left / 1000));
+    if (bar) {
+      bar.style.width = Math.max(0, Math.min(100, (left / totalMs) * 100)) + '%';
+      bar.style.background = left / totalMs > .5 ? 'var(--gold)' : left / totalMs > .25 ? '#f97316' : 'var(--bad)';
+    }
+  };
+  tick(); every(tick, 150);
 }
 
-// Handle hash routing
-function handleHashChange() {
-  const hash = window.location.hash.slice(1) || 'home';
+async function renderTeam() {
+  const token = localStorage.getItem(TEAM_KEY);
+  if (!token) { location.hash = 'join'; return; }
+  mountPublic('join', loadingView('Loading your match…'));
+  let state = null, lastPhase = '';
+  const paint = () => {
+    if (!state) return;
+    if (state.room.questionPhase === 'review' && lastPhase === 'active' && state.currentQuestion && state.currentQuestion.myOptionIndex != null) {
+      if (state.currentQuestion.myCorrect) sfx.correct(); else sfx.wrong();
+    }
+    if (state.room.status === 'finished' && lastPhase !== 'finished') sfx.win();
+    lastPhase = state.room.status === 'finished' ? 'finished' : state.room.questionPhase;
+    mountPublic('join', arenaView(state, {
+      myTeamId: state.team && state.team.id,
+      onAnswer: async (i) => {
+        try {
+          const d = await api('POST', '/api/team/answer', { questionId: state.currentQuestion.id, optionIndex: i }, token);
+          state = d.state; if (state.room.serverNow) clockOffset = state.room.serverNow - Date.now();
+          sfx.lock(); paint();
+        } catch (e) { showToast(e.message, 'err'); refresh(); }
+      },
+    }));
+    startArenaTimer(state);
+  };
+  const refresh = async () => {
+    try {
+      state = await api('GET', '/api/team/state', null, token);
+      if (state.room.serverNow) clockOffset = state.room.serverNow - Date.now();
+      paint();
+    } catch (e) {
+      if (e.status === 401) {
+        localStorage.removeItem(TEAM_KEY); localStorage.removeItem(TEAM_CODE_KEY);
+        showToast('Team session ended — join again with the room code.', 'err');
+        location.hash = 'join';
+      }
+    }
+  };
+  await refresh();
+  if (state) {
+    connectSSE('/api/events?role=team&token=' + encodeURIComponent(token), () => refresh());
+    every(refresh, 4000); // fallback if SSE drops
+  }
+}
+
+async function renderViewer() {
+  const saved = sessionStorage.getItem(VIEWER_KEY + '.' + VIEWER_ROOM);
+  const showJoin = (msg) => {
+    const name = textInput({ maxlength: 30, placeholder: 'Your name (optional)' });
+    const vcode = textInput({ maxlength: 20, placeholder: 'Only if the host set one' });
+    const err = h('p', { class: 'error', role: 'alert' }, msg || '');
+    const submit = async () => {
+      try {
+        const d = await api('POST', '/api/viewer/join', {
+          code: VIEWER_ROOM, displayName: name.value.trim() || 'Viewer', viewerCode: vcode.value.trim(),
+        });
+        sessionStorage.setItem(VIEWER_KEY + '.' + VIEWER_ROOM, d.token);
+        startViewer(d.token, d.state);
+      } catch (e) { err.textContent = e.message; }
+    };
+    app.replaceChildren(
+      h('header', { class: 'site-header' }, h('div', { class: 'header-inner' }, brand('/', 'Spectator'),
+        h('div', { class: 'header-actions' }, soundButton(), h('a', { class: 'btn ghost sm', href: '/' }, 'Home')))),
+      h('main', { class: 'main' }, h('div', { class: 'wrap narrow' },
+        h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, 'Spectator Mode'),
+          h('h1', null, 'Watch room ' + VIEWER_ROOM), h('p', null, 'Live questions, timer and scoreboard — no answering needed.')),
+        h('div', { class: 'card stack' }, field('Display name', name), field('Viewer access code', vcode), err,
+          h('button', { class: 'btn gold lg full', onclick: submit }, '👀 Start Watching')))));
+  };
+  const startViewer = (token, initial) => {
+    stopAll();
+    let state = initial || null;
+    const paint = () => {
+      if (!state) return;
+      app.replaceChildren(
+        h('header', { class: 'site-header' }, h('div', { class: 'header-inner' }, brand('/', 'Spectator'),
+          h('div', { class: 'header-actions' }, soundButton(), h('a', { class: 'btn ghost sm', href: '/' }, 'Home')))),
+        h('main', { class: 'main fade-up' }, arenaView(state, { readOnly: true })));
+      startArenaTimer(state);
+    };
+    const refresh = async () => {
+      try {
+        state = await api('GET', '/api/viewer/state', null, token);
+        if (state.room.serverNow) clockOffset = state.room.serverNow - Date.now();
+        paint();
+      } catch (e) { if (e.status === 401) { sessionStorage.removeItem(VIEWER_KEY + '.' + VIEWER_ROOM); showJoin('Viewer session ended — join again.'); } }
+    };
+    if (state) paint();
+    refresh();
+    connectSSE('/api/events?role=viewer&code=' + encodeURIComponent(VIEWER_ROOM) + '&token=' + encodeURIComponent(token), () => refresh());
+    every(refresh, 4000);
+  };
+  if (saved) startViewer(saved, null); else showJoin();
+}
+
+/* ---------------- Admin dashboard ---------------- */
+const adminToken = () => localStorage.getItem(PORTAL_KEY) || '';
+async function adminApi(method, url, body) {
+  try { return await api(method, url, body, adminToken()); }
+  catch (e) {
+    if (e.status === 401) {
+      localStorage.removeItem(PORTAL_KEY); localStorage.removeItem(PORTAL_EMAIL_KEY);
+      showToast('Admin session expired — please log in again.', 'err');
+      renderAdminLogin();
+    }
+    throw e;
+  }
+}
+function renderAdminLogin() {
   stopAll();
-  
-  if (IS_PORTAL) {
-    // Admin portal logic would go here
-    mountPortal(h('div', { class: 'portal-message' },
-      h('h2', null, 'Admin Console'),
-      h('p', null, 'Please log in to access the admin dashboard.')));
-  } else if (IS_VIEWER) {
-    // Viewer portal logic would go here
-    mountViewer(h('div', { class: 'viewer-message' },
-      h('h2', null, 'Spectator View'),
-      h('p', null, `Watching room: ${VIEWER_ROOM}`)));
-  } else {
-    // Public site routing
-    if (hash === 'home' || hash === '') {
-      renderHome();
-    } else if (hash === 'join') {
-      renderJoin();
-    } else {
-      // Assume it's a room code
-      window.location.href = `/${hash}`;
-    }
-  }
+  const email = h('input', { type: 'email', autocomplete: 'username', placeholder: 'admin@example.com' });
+  const password = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your admin password' });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const btn = h('button', { class: 'btn gold lg full' }, '🔐 Log in to Dashboard');
+  const submit = async () => {
+    err.textContent = ''; btn.disabled = true; btn.textContent = 'Logging in…';
+    try {
+      const d = await api('POST', '/api/admin/login', { email: email.value.trim(), password: password.value });
+      localStorage.setItem(PORTAL_KEY, d.token);
+      localStorage.setItem(PORTAL_EMAIL_KEY, d.email || email.value.trim());
+      showToast('Welcome back, admin', 'ok'); sfx.correct();
+      location.hash = 'overview';
+      route();
+    } catch (e) { err.textContent = e.message; }
+    btn.disabled = false; btn.textContent = '🔐 Log in to Dashboard';
+  };
+  btn.addEventListener('click', submit);
+  [email, password].forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); }));
+  mountPortal(h('div', { class: 'wrap narrow' },
+    h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, '🔐 Host Console'),
+      h('h1', null, 'Admin Dashboard'),
+      h('p', null, 'Log in to manage quizzes, rooms, questions and registrations.')),
+    h('div', { class: 'card stack' }, field('Admin email', email), field('Password', password), err, btn,
+      h('p', { class: 'muted center', style: 'margin:0;font-size:.86rem' },
+        'Credentials come from the server environment (ADMIN_EMAIL / ADMIN_PASSWORD).'))));
+  email.focus();
+}
+async function adminLogout() {
+  try { await api('POST', '/api/admin/logout', {}, adminToken()); } catch { /* ignore */ }
+  localStorage.removeItem(PORTAL_KEY); localStorage.removeItem(PORTAL_EMAIL_KEY);
+  location.hash = '';
+  renderAdminLogin();
+}
+const ADMIN_TABS = [
+  ['overview', '📊 Overview'], ['rooms', '🎮 Quiz Rooms'], ['bank', '❓ Question Bank'],
+  ['registrations', '📝 Registrations'], ['settings', '⚙️ Settings'],
+];
+function adminShell(activeTab, content) {
+  const email = localStorage.getItem(PORTAL_EMAIL_KEY) || '';
+  const tabs = h('nav', { class: 'admin-tabs', 'aria-label': 'Admin dashboard' },
+    ...ADMIN_TABS.map(([key, label]) =>
+      h('a', { href: '#' + key, class: 'tab-btn' + (activeTab === key ? ' active' : '') }, label)));
+  mountPortal(h('div', { class: 'wrap' },
+    h('div', { class: 'row between', style: 'margin-bottom:6px' },
+      h('div', null, h('h1', { style: 'font-size:clamp(1.7rem,3.4vw,2.4rem)' }, 'Admin Dashboard'),
+        h('p', { class: 'muted', style: 'margin:4px 0 0' }, 'Manage quizzes, rooms, questions and teams' + (email ? ' · ' + email : ''))),
+      h('div', { class: 'row' }, soundButton(),
+        h('a', { class: 'btn ghost sm', href: '/' }, 'Public Site'),
+        h('button', { class: 'btn danger sm', onclick: adminLogout }, 'Log out'))),
+    tabs, content));
 }
 
-// Initialize the application
-async function init() {
+/* reusable MCQ form (question bank + room questions) */
+function questionForm(initial, opts) {
+  const q = initial || {};
+  const options = Array.isArray(q.options) && q.options.length === 4 ? q.options : ['', '', '', ''];
+  const qInput = h('textarea', { maxlength: 300, placeholder: 'Type the question…' }); qInput.value = q.q || '';
+  const optInputs = options.map((o, i) => {
+    const inp = textInput({ maxlength: 300, placeholder: 'Option ' + LETTERS[i] }); inp.value = o || ''; return inp;
+  });
+  const correct = h('select', null, ...LETTERS.map((L, i) =>
+    h('option', { value: i, selected: (q.correctIndex || 0) === i ? true : null }, L + ' is correct')));
+  const roundName = textInput({ maxlength: 60, placeholder: 'e.g. Science and Technology' });
+  roundName.value = q.roundName || '';
+  const difficulty = h('select', null, ...['easy', 'medium', 'hard'].map((d) =>
+    h('option', { value: d, selected: (q.difficulty || 'medium') === d ? true : null }, d[0].toUpperCase() + d.slice(1))));
+  const tags = textInput({ placeholder: 'comma, separated, tags' });
+  tags.value = Array.isArray(q.tags) ? q.tags.join(', ') : '';
+  const timer = h('input', { type: 'number', min: 3, max: 300, placeholder: 'Default' });
+  if (q.timeOverrideSec) timer.value = q.timeOverrideSec;
+  const el = h('div', { class: 'stack' },
+    field('Question *', qInput),
+    h('div', { class: 'two-col' }, ...optInputs.map((inp, i) => field('Option ' + LETTERS[i] + ' *', inp))),
+    h('div', { class: 'two-col' }, field('Correct answer', correct), field('Round / category', roundName)),
+    opts && opts.bank
+      ? h('div', { class: 'two-col' }, field('Difficulty', difficulty), field('Tags', tags))
+      : field('Timer override (seconds, optional)', timer));
+  return {
+    el,
+    values() {
+      return {
+        q: qInput.value.trim(),
+        options: optInputs.map((i) => i.value.trim()),
+        correctIndex: Number(correct.value),
+        roundName: roundName.value.trim() || 'Admin Questions',
+        difficulty: difficulty.value,
+        tags: tags.value.split(',').map((t) => t.trim()).filter(Boolean),
+        timeOverrideSec: timer.value ? Number(timer.value) : null,
+      };
+    },
+  };
+}
+function validateQuestion(v) {
+  if (v.q.length < 4) return 'Enter a question (at least 4 characters).';
+  if (v.options.some((o) => !o)) return 'Fill in all 4 options (A–D).';
+  return '';
+}
+
+/* ---- Overview ---- */
+async function renderAdminOverview() {
+  adminShell('overview', loadingView('Loading dashboard…'));
   try {
-    await loadSiteInfo();
-    
-    // Check if we're on an admin or viewer page
-    if (IS_PORTAL || IS_VIEWER) {
-      // Special portal pages will handle their own routing
-      handleHashChange();
-    } else {
-      // Public site - set up hash navigation
-      window.addEventListener('hashchange', handleHashChange);
-      handleHashChange();
-    }
-    
-    // Initialize Lucide icons
-    if (window.lucide) {
-      window.lucide.createIcons();
-    }
-  } catch (err) {
-    console.error('Failed to initialize app:', err);
-    app.innerHTML = `
-      <div class="error-state">
-        <h2>Application Error</h2>
-        <p>Failed to load the quiz application. Please refresh the page.</p>
-        <button class="btn gold" onclick="window.location.reload()">Reload</button>
-      </div>`;
-  }
+    const [roomsD, bankD, regsD, eventD] = await Promise.all([
+      adminApi('GET', '/api/admin/rooms'),
+      adminApi('GET', '/api/admin/question-bank').catch(() => ({ total: 0, questions: [] })),
+      adminApi('GET', '/api/admin/registrations').catch(() => ({ registrations: [] })),
+      adminApi('GET', '/api/admin/event').catch(() => null),
+    ]);
+    const rooms = roomsD.rooms || [];
+    const pending = (regsD.registrations || []).filter((r) => r.status === 'pending').length;
+    const stat = (n, l, href) => h('a', { class: 'dash-stat', href },
+      h('strong', null, String(n)), h('span', null, l));
+    const content = h('div', { class: 'stack' },
+      h('div', { class: 'stat-grid' },
+        stat(rooms.length, 'Quiz rooms', '#rooms'),
+        stat(rooms.filter((r) => r.status === 'running').length, 'Live now', '#rooms'),
+        stat(bankD.total || 0, 'Bank questions', '#bank'),
+        stat(pending, 'Pending registrations', '#registrations')),
+      eventD ? h('div', { class: 'event-bar' },
+        h('div', null, h('strong', null, eventD.unlocked || eventD.forceUnlock ? '🔓 Event is unlocked' : '🔒 Event is locked (countdown)'),
+          h('div', { class: 'muted', style: 'font-size:.88rem' }, 'Start: ' + fmtDate(Date.parse(eventD.startAt)))),
+        h('a', { class: 'btn ghost sm', href: '#settings' }, 'Event settings')) : null,
+      h('div', { class: 'card stack' },
+        h('div', { class: 'row between' }, h('h2', null, 'Recent quiz rooms'),
+          h('a', { class: 'btn gold sm', href: '#rooms' }, '＋ Create / Manage Rooms')),
+        rooms.length ? h('div', { class: 'stack-sm' }, ...rooms.slice(0, 6).map(roomCard))
+          : h('p', { class: 'muted', style: 'margin:0' }, 'No rooms yet. Create your first quiz room to get a join code for the teams.')),
+      h('div', { class: 'card stack' }, h('h2', null, 'Quick quiz management'),
+        h('div', { class: 'row' },
+          h('a', { class: 'btn gold', href: '#rooms' }, '🎮 Create quiz room'),
+          h('a', { class: 'btn ghost', href: '#bank' }, '❓ Add / edit questions'),
+          h('a', { class: 'btn ghost', href: '#registrations' }, '📝 Review registrations' + (pending ? ' (' + pending + ' pending)' : '')),
+          h('a', { class: 'btn ghost', href: '#settings' }, '⚙️ Event & database'))));
+    adminShell('overview', content);
+  } catch (e) { if (adminToken()) adminShell('overview', errorCard(e.message, '#overview')); }
+}
+function roomCard(r) {
+  return h('a', { class: 'room-card', href: '#room/' + r.code },
+    h('div', null,
+      h('div', { class: 'row' }, h('span', { class: 'codechip' }, r.code), statusPill(r.status),
+        h('strong', null, r.name || 'Quiz room')),
+      h('div', { class: 'muted', style: 'font-size:.86rem;margin-top:4px' },
+        r.totalQuestions + ' questions · ' + r.questionTimeSec + 's each · ' +
+        ((r.teams || []).map((t) => t.name).join(' vs ') || 'no teams yet') +
+        (r.liveViewers ? ' · 👀 ' + r.liveViewers : '') + ' · ' + fmtDate(r.createdAt))),
+    h('span', { class: 'btn ghost sm' }, 'Manage →'));
 }
 
-// Start the application when DOM is ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
-  init();
+/* ---- Rooms list + create ---- */
+async function renderAdminRooms() {
+  adminShell('rooms', loadingView('Loading quiz rooms…'));
+  let rooms = [];
+  try { rooms = (await adminApi('GET', '/api/admin/rooms')).rooms || []; }
+  catch (e) { if (adminToken()) adminShell('rooms', errorCard(e.message, '#rooms')); return; }
+
+  const name = textInput({ maxlength: 60, placeholder: 'e.g. 28 Dec Match 1' });
+  const team1 = textInput({ maxlength: 30, placeholder: 'Team 1 name' });
+  const team2 = textInput({ maxlength: 30, placeholder: 'Team 2 name' });
+  const timer = h('input', { type: 'number', min: 3, max: 60, value: siteInfo.defaultQuestionTimeSec || 7 });
+  const mode = h('select', null,
+    h('option', { value: 'default' }, 'Default questions (' + siteInfo.totalQuestions + ')'),
+    h('option', { value: 'rounds' }, 'Selected rounds only'),
+    h('option', { value: 'custom' }, 'Custom — I will add questions myself'));
+  const roundChecks = siteInfo.rounds.map((r, i) => {
+    const cb = h('input', { type: 'checkbox', value: i, checked: true });
+    return { cb, el: h('label', { class: 'check-chip' }, cb, (ROUND_ICONS[i] || '📋') + ' ' + r.name + ' (' + r.total + ')') };
+  });
+  const roundsBox = h('div', { class: 'rounds-checks', style: 'display:none' }, ...roundChecks.map((x) => x.el));
+  mode.addEventListener('change', () => { roundsBox.style.display = mode.value === 'rounds' ? 'grid' : 'none'; });
+  const viewerAccess = h('select', null,
+    h('option', { value: 'public' }, 'Spectators: anyone with room code'),
+    h('option', { value: 'code' }, 'Spectators: need viewer code'));
+  const err = h('p', { class: 'error', role: 'alert' });
+  const create = async () => {
+    err.textContent = '';
+    try {
+      const d = await adminApi('POST', '/api/admin/rooms', {
+        name: name.value.trim(), team1Name: team1.value.trim(), team2Name: team2.value.trim(),
+        questionTimeSec: Number(timer.value) || 7, mode: mode.value,
+        selectedRounds: roundChecks.filter((x) => x.cb.checked).map((x) => Number(x.cb.value)),
+        viewerAccess: viewerAccess.value,
+      });
+      showToast('Quiz room created: ' + d.code, 'ok'); sfx.correct();
+      location.hash = 'room/' + d.code;
+    } catch (e) { err.textContent = e.message; }
+  };
+  adminShell('rooms', h('div', { class: 'stack' },
+    h('div', { class: 'card stack' }, h('h2', null, '＋ Create a new quiz room'),
+      h('p', { class: 'muted', style: 'margin:0' },
+        'If you enter both team names, only those exact teams can join and the code works for 1 minute (you can regenerate it). Leave team names blank for an open room.'),
+      h('div', { class: 'two-col' }, field('Room name', name), field('Seconds per question', timer)),
+      h('div', { class: 'two-col' }, field('Team 1 (optional)', team1), field('Team 2 (optional)', team2)),
+      h('div', { class: 'two-col' }, field('Questions', mode), field('Spectator access', viewerAccess)),
+      roundsBox, err,
+      h('button', { class: 'btn gold lg', onclick: create }, '🎮 Create Quiz Room & Get Code')),
+    h('div', { class: 'card stack' },
+      h('div', { class: 'row between' }, h('h2', null, 'All quiz rooms (' + rooms.length + ')'),
+        h('button', { class: 'btn ghost sm', onclick: () => renderAdminRooms() }, '↻ Refresh')),
+      rooms.length ? h('div', { class: 'stack-sm' }, ...rooms.map(roomCard))
+        : h('p', { class: 'muted', style: 'margin:0' }, 'No rooms yet — create one above.'))));
 }
+
+/* ---- Room detail: live control + quiz management ---- */
+async function renderAdminRoom(code) {
+  adminShell('rooms', loadingView('Loading room ' + code + '…'));
+  let detail = null;
+  const liveBox = h('div', { class: 'stack' });
+  const manageBox = h('div', { class: 'stack' });
+  let editingQ = null; // question object being edited, or null = adding
+
+  const fetchDetail = async () => {
+    detail = await adminApi('GET', '/api/admin/rooms/' + code);
+    if (detail.serverNow) clockOffset = detail.serverNow - Date.now();
+    return detail;
+  };
+  const act = async (action, body, okMsg) => {
+    try {
+      const d = await adminApi('POST', '/api/admin/rooms/' + code + '/' + action, body || {});
+      if (okMsg) showToast(okMsg, 'ok');
+      if (action === 'regenerate-code' && d.code && d.code !== code) { location.hash = 'room/' + d.code; return d; }
+      await fetchDetail(); paintLive(); paintManage();
+      return d;
+    } catch (e) { showToast(e.message, 'err'); }
+  };
+
+  function paintLive() {
+    if (!detail) return;
+    const room = detail.room, teams = detail.teams || [], qs = detail.questions || [];
+    const cur = room.status === 'running' ? qs[room.currentIndex] : null;
+    const copyBtn = h('button', { class: 'btn ghost sm' }, '📋 Copy code');
+    copyBtn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(room.code); showToast('Room code copied: ' + room.code, 'ok'); }
+      catch { showToast('Room code: ' + room.code); }
+    });
+    const controls = [];
+    if (room.status === 'lobby') {
+      controls.push(h('button', { class: 'btn gold lg', disabled: teams.length !== 2 || !qs.length,
+        title: teams.length !== 2 ? 'Wait until both teams join' : '' , onclick: () => act('start', {}, 'Quiz started!') },
+        '▶ Start Quiz' + (teams.length !== 2 ? ' (waiting for ' + (2 - teams.length) + ' team)' : '')));
+      controls.push(h('button', { class: 'btn ghost', onclick: () => act('regenerate-code', {}, 'New 1-minute code generated') }, '↻ Regenerate code'));
+    }
+    if (room.status === 'running') {
+      controls.push(
+        h('button', { class: 'btn ghost', disabled: room.currentIndex <= 0, onclick: () => act('prev') }, '⏮ Previous'),
+        room.questionPhase === 'active'
+          ? h('button', { class: 'btn teal', onclick: () => act('reveal', {}, 'Answer revealed') }, '👁 Reveal answer')
+          : null,
+        h('button', { class: 'btn ghost', onclick: () => act('restart-timer', { clearAnswers: false }, 'Timer restarted') }, '⏱ Restart timer'),
+        h('button', { class: 'btn gold', onclick: () => act('next', {}, room.currentIndex + 1 >= qs.length ? 'Quiz finished' : 'Next question') },
+          room.currentIndex + 1 >= qs.length ? '🏁 Finish quiz' : 'Next question ⏭'),
+        h('button', { class: 'btn danger', onclick: async () => {
+          if (await askConfirm('End quiz now?', 'Scores will be final and teams will see the result.', 'End quiz', true)) act('end', {}, 'Quiz ended');
+        } }, '■ End quiz'));
+    }
+    if (room.status === 'finished') {
+      const sorted = [...teams].sort((a, b) => b.score - a.score);
+      controls.push(h('p', { class: 'verdict', style: 'margin:0' },
+        sorted.length === 2 && sorted[0].score === sorted[1].score ? '🤝 Tie game!' : '🏆 Winner: ' + (sorted[0] ? sorted[0].name : '—')));
+    }
+    controls.push(
+      h('button', { class: 'btn ghost sm', onclick: async () => {
+        if (await askConfirm('Archive this room?', 'It will disappear from the rooms list. Scores stay saved.', 'Archive')) {
+          await act('archive', {}, 'Room archived'); location.hash = 'rooms';
+        }
+      } }, '🗄 Archive'),
+      h('button', { class: 'btn danger sm', onclick: async () => {
+        if (await askConfirm('Delete this room?', 'Room ' + room.code + ' and its scores will be deleted permanently.', 'Delete room', true)) {
+          try { await adminApi('DELETE', '/api/admin/rooms/' + code); showToast('Room deleted', 'ok'); location.hash = 'rooms'; }
+          catch (e) { showToast(e.message, 'err'); }
+        }
+      } }, '🗑 Delete room'));
+
+    const expiry = room.codeExpiresAt && room.status === 'lobby'
+      ? h('p', { class: 'muted', style: 'margin:6px 0 0' },
+          Date.now() + clockOffset > room.codeExpiresAt
+            ? '⚠️ Join code expired — regenerate it so teams can join.'
+            : '⏳ Teams must join within 1 minute of code creation, with their exact team names.')
+      : null;
+
+    liveBox.replaceChildren(
+      h('div', { class: 'code-hero' },
+        h('div', null, h('span', { class: 'eyebrow' }, 'Room code — share with both teams'),
+          h('div', { class: 'code-big' }, room.code), expiry,
+          h('div', { class: 'row', style: 'margin-top:10px' }, statusPill(room.status),
+            h('span', { class: 'pill' }, qs.length + ' questions'),
+            h('span', { class: 'pill' }, room.questionTimeSec + 's each'),
+            detail.liveViewers ? h('span', { class: 'pill' }, '👀 ' + detail.liveViewers + ' watching') : null,
+            room.name ? h('strong', null, room.name) : null)),
+        h('div', { class: 'stack-sm' }, copyBtn,
+          h('a', { class: 'btn ghost sm', href: '/watch/' + room.code, target: '_blank', rel: 'noopener' }, '👀 Spectator view'),
+          h('a', { class: 'btn ghost sm', href: '#rooms' }, '← All rooms'))),
+      h('div', { class: 'admin-control-grid' },
+        h('div', { class: 'card stack' },
+          h('h2', null, cur ? 'Question ' + cur.number + ' / ' + qs.length + ' · ' + (cur.roundName || '') : 'Live control'),
+          cur ? h('div', null, h('h3', { style: 'font-size:1.25rem' }, cur.q),
+            h('div', { class: 'admin-opts' }, ...(cur.options || []).map((o, i) =>
+              h('div', { class: 'admin-opt' + (i === cur.correctIndex ? ' right' : '') },
+                h('b', null, LETTERS[i]), o, i === cur.correctIndex ? ' ✓' : ''))),
+            h('p', { class: 'muted', style: 'margin:0' },
+              room.questionPhase === 'active' ? '⏱ Timer running — teams are answering…' : 'Answer revealed to teams.'))
+            : h('p', { class: 'muted', style: 'margin:0' },
+                room.status === 'lobby' ? 'Add/check questions below, wait for both teams to join with the code, then press Start Quiz.'
+                : 'Quiz finished. Final scores are on the right.'),
+          h('div', { class: 'row' }, ...controls.filter(Boolean))),
+        h('div', { class: 'card stack' }, h('h2', null, 'Teams & scores'),
+          teams.length ? h('div', { class: 'stack-sm' }, ...teams.map((t, i) =>
+            h('div', { class: 'live-team-row t' + (i + 1) },
+              h('div', null, h('strong', null, t.name),
+                h('div', { class: 'muted', style: 'font-size:.82rem' },
+                  t.answered + ' answered' + (cur ? (t.answeredCurrent ? ' · answered current ✓' : ' · thinking…') : ''))),
+              h('strong', { style: 'font-size:1.5rem' }, String(t.score)))))
+            : h('p', { class: 'muted', style: 'margin:0' },
+                'No teams joined yet.' + ((room.expectedTeams || []).length ? ' Expected: ' + room.expectedTeams.join(' vs ') + '.' : '')))),
+      resultsTable(detail, act));
+    startArenaTimer({ room });
+  }
+
+  function resultsTable(d, actFn) {
+    const teams = d.teams || [], qs = d.questions || [];
+    if (!teams.length || !qs.length || d.room.status === 'lobby') return null;
+    const cell = (t, q) => {
+      const r = t.results && t.results[q.id];
+      if (!r || r.optionIndex == null) return h('span', { class: 'blank' }, '— no answer');
+      const mark = h('button', { class: 'mark ' + (r.correct ? 'ok' : 'no'),
+        title: 'Click to override this answer as ' + (r.correct ? 'wrong' : 'correct'),
+        onclick: () => actFn('override', { teamId: t.id, questionId: q.id, correct: !r.correct }, 'Score updated') },
+        r.correct ? '✓ correct' : '✗ wrong');
+      return h('div', { class: 'ans' }, h('span', null, LETTERS[r.optionIndex] + '. ' + r.given), mark);
+    };
+    return h('details', { class: 'round' },
+      h('summary', null, h('span', null, '📋 Answer sheet & score override'), h('span', { class: 'muted' }, 'click ✓/✗ to override')),
+      h('div', { class: 'tablewrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, 'Question'),
+          ...teams.map((t) => h('th', null, t.name + ' (' + t.score + ')')))),
+        h('tbody', null, ...qs.map((q) => h('tr', null,
+          h('td', null, String(q.number)),
+          h('td', null, q.q, h('div', { class: 'right-col' }, '✓ ' + LETTERS[q.correctIndex] + '. ' + (q.options ? q.options[q.correctIndex] : q.answer))),
+          ...teams.map((t) => h('td', null, cell(t, q)))))))));
+  }
+
+  function paintManage() {
+    if (!detail) return;
+    const room = detail.room, qs = detail.questions || [];
+    const form = questionForm(editingQ, {});
+    const err = h('p', { class: 'error', role: 'alert' });
+    const saveQ = async () => {
+      const v = form.values(); const bad = validateQuestion(v);
+      if (bad) { err.textContent = bad; return; }
+      try {
+        if (editingQ) await adminApi('PUT', '/api/admin/rooms/' + code + '/questions/' + editingQ.id, v);
+        else await adminApi('POST', '/api/admin/rooms/' + code + '/questions', v);
+        showToast(editingQ ? 'Question updated' : 'Question added to quiz', 'ok');
+        editingQ = null; await fetchDetail(); paintLive(); paintManage();
+      } catch (e) { err.textContent = e.message; }
+    };
+    const bankBox = h('div', { class: 'stack-sm' }, h('p', { class: 'muted', style: 'margin:0' }, 'Loading question bank…'));
+    adminApi('GET', '/api/admin/question-bank').then((bank) => {
+      const items = bank.questions || [];
+      if (!items.length) {
+        bankBox.replaceChildren(h('p', { class: 'muted', style: 'margin:0' },
+          'Question bank is empty. Add questions in the Question Bank tab, then import them here.'));
+        return;
+      }
+      const checks = items.map((q) => {
+        const cb = h('input', { type: 'checkbox', value: q.id });
+        return { cb, el: h('label', { class: 'check-chip', style: 'align-items:flex-start' }, cb,
+          h('span', null, h('strong', null, q.q),
+            h('span', { class: 'muted', style: 'display:block;font-size:.82rem' },
+              (q.roundName || '') + ' · ✓ ' + LETTERS[q.correctIndex] + '. ' + (q.options ? q.options[q.correctIndex] : '')))) };
+      });
+      bankBox.replaceChildren(
+        h('div', { class: 'stack-sm', style: 'max-height:320px;overflow:auto' }, ...checks.map((x) => x.el)),
+        h('button', { class: 'btn teal', disabled: room.status !== 'lobby',
+          onclick: async () => {
+            const ids = checks.filter((x) => x.cb.checked).map((x) => x.cb.value);
+            if (!ids.length) { showToast('Select at least one bank question.', 'err'); return; }
+            try {
+              const d = await adminApi('POST', '/api/admin/rooms/' + code + '/import-bank', { questionIds: ids });
+              showToast('Imported ' + d.imported + ' question(s) into this quiz', 'ok');
+              await fetchDetail(); paintLive(); paintManage();
+            } catch (e) { showToast(e.message, 'err'); }
+          } }, room.status === 'lobby' ? '⬇ Import selected into this quiz' : 'Import available in lobby only'));
+    }).catch(() => bankBox.replaceChildren(h('p', { class: 'error' }, 'Could not load question bank.')));
+
+    manageBox.replaceChildren(
+      h('div', { class: 'card stack' },
+        h('h2', null, editingQ ? '✏️ Edit question #' + editingQ.number : '＋ Add question to this quiz'),
+        form.el, err,
+        h('div', { class: 'row' },
+          h('button', { class: 'btn gold', onclick: saveQ }, editingQ ? 'Save changes' : 'Add question'),
+          editingQ ? h('button', { class: 'btn ghost', onclick: () => { editingQ = null; paintManage(); } }, 'Cancel edit') : null)),
+      h('div', { class: 'card stack' }, h('h2', null, '⬇ Import from question bank'), bankBox),
+      h('div', { class: 'card stack' },
+        h('h2', null, 'Quiz questions (' + qs.length + ')'),
+        qs.length ? h('div', { class: 'stack-sm' }, ...qs.map((q) =>
+          h('div', { class: 'q-list-item' + (room.status === 'running' && room.currentIndex === q.number - 1 ? ' active' : '') },
+            h('div', null,
+              h('strong', null, q.number + '. ' + q.q),
+              h('div', { class: 'muted', style: 'font-size:.86rem;margin-top:3px' },
+                (q.roundName || '') + ' · ✓ ' + LETTERS[q.correctIndex] + '. ' + (q.options ? q.options[q.correctIndex] : q.answer) +
+                (q.timeOverrideSec ? ' · ⏱ ' + q.timeOverrideSec + 's' : ''))),
+            h('div', { class: 'row' },
+              room.status === 'running' ? h('button', { class: 'btn ghost sm',
+                onclick: () => act('jump', { index: q.number - 1 }, 'Jumped to question ' + q.number) }, '▶ Go') : null,
+              h('button', { class: 'btn ghost sm', onclick: () => { editingQ = q; paintManage(); window.scrollTo({ top: 0, behavior: 'smooth' }); } }, '✏️ Edit'),
+              h('button', { class: 'btn danger sm', onclick: async () => {
+                if (await askConfirm('Delete this question?', q.q, 'Delete', true)) {
+                  try {
+                    await adminApi('DELETE', '/api/admin/rooms/' + code + '/questions/' + q.id);
+                    showToast('Question deleted', 'ok');
+                    if (editingQ && editingQ.id === q.id) editingQ = null;
+                    await fetchDetail(); paintLive(); paintManage();
+                  } catch (e) { showToast(e.message, 'err'); }
+                }
+              } }, '🗑')))))
+          : h('p', { class: 'muted', style: 'margin:0' }, 'No questions in this quiz yet — add one above or import from the bank.')));
+  }
+
+  try {
+    await fetchDetail();
+    adminShell('rooms', h('div', { class: 'stack' }, liveBox, manageBox));
+    paintLive(); paintManage();
+    const refreshLive = async () => { try { await fetchDetail(); paintLive(); } catch { /* keep last */ } };
+    connectSSE('/api/events?role=admin&code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(adminToken()), () => refreshLive());
+    every(refreshLive, 5000);
+  } catch (e) { if (adminToken()) adminShell('rooms', errorCard(e.message, '#rooms')); }
+}
+
+/* ---- Question bank ---- */
+async function renderAdminBank() {
+  adminShell('bank', loadingView('Loading question bank…'));
+  let items = [];
+  try { items = (await adminApi('GET', '/api/admin/question-bank')).questions || []; }
+  catch (e) { if (adminToken()) adminShell('bank', errorCard(e.message, '#bank')); return; }
+  let editing = null, search = '', diffFilter = '';
+  const listBox = h('div', { class: 'stack-sm' });
+  const formBox = h('div', { class: 'stack' });
+
+  const paintForm = () => {
+    const form = questionForm(editing, { bank: true });
+    const err = h('p', { class: 'error', role: 'alert' });
+    formBox.replaceChildren(
+      h('h2', null, editing ? '✏️ Edit bank question' : '＋ Add question to bank'),
+      form.el, err,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn gold', onclick: async () => {
+          const v = form.values(); const bad = validateQuestion(v);
+          if (bad) { err.textContent = bad; return; }
+          try {
+            if (editing) await adminApi('PUT', '/api/admin/question-bank/' + editing.id, v);
+            else await adminApi('POST', '/api/admin/question-bank', v);
+            showToast(editing ? 'Question updated' : 'Question added to bank', 'ok');
+            editing = null; renderAdminBank();
+          } catch (e) { err.textContent = e.message; }
+        } }, editing ? 'Save changes' : 'Add to bank'),
+        editing ? h('button', { class: 'btn ghost', onclick: () => { editing = null; paintForm(); } }, 'Cancel edit') : null));
+  };
+  const paintList = () => {
+    const shown = items.filter((q) =>
+      (!diffFilter || q.difficulty === diffFilter) &&
+      (!search || (q.q + ' ' + (q.roundName || '')).toLowerCase().includes(search)));
+    listBox.replaceChildren(...(shown.length ? shown.map((q) =>
+      h('div', { class: 'q-list-item' },
+        h('div', null, h('strong', null, q.q),
+          h('div', { class: 'muted', style: 'font-size:.86rem;margin-top:3px' },
+            (q.roundName || 'Admin Questions') + ' · ' + (q.difficulty || 'medium') +
+            ' · ✓ ' + LETTERS[q.correctIndex] + '. ' + (q.options ? q.options[q.correctIndex] : q.answer || '') +
+            ((q.tags || []).length ? ' · 🏷 ' + q.tags.join(', ') : ''))),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn ghost sm', onclick: () => { editing = q; paintForm(); window.scrollTo({ top: 0, behavior: 'smooth' }); } }, '✏️ Edit'),
+          h('button', { class: 'btn danger sm', onclick: async () => {
+            if (await askConfirm('Delete bank question?', q.q, 'Delete', true)) {
+              try { await adminApi('DELETE', '/api/admin/question-bank/' + q.id); showToast('Deleted', 'ok'); renderAdminBank(); }
+              catch (e) { showToast(e.message, 'err'); }
+            }
+          } }, '🗑'))))
+      : [h('p', { class: 'muted', style: 'margin:0' },
+          items.length ? 'No questions match your search/filter.' : 'Bank is empty — add your first question above, or import JSON below.')]));
+  };
+  const searchInput = textInput({ placeholder: '🔍 Search questions or rounds…' });
+  searchInput.addEventListener('input', () => { search = searchInput.value.trim().toLowerCase(); paintList(); });
+  const diffSelect = h('select', null,
+    h('option', { value: '' }, 'All difficulties'),
+    ...['easy', 'medium', 'hard'].map((d) => h('option', { value: d }, d[0].toUpperCase() + d.slice(1))));
+  diffSelect.addEventListener('change', () => { diffFilter = diffSelect.value; paintList(); });
+
+  const importText = h('textarea', { placeholder: 'Paste JSON array, e.g. [{"q":"2+2?","options":["1","2","3","4"],"correctIndex":3,"roundName":"Maths"}]', style: 'min-height:110px;font-family:monospace;font-size:.85rem' });
+  const importErr = h('p', { class: 'error', role: 'alert' });
+  const exportBtn = h('button', { class: 'btn ghost', onclick: () => {
+    const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: 'question-bank.json' });
+    document.body.append(a); a.click(); a.remove();
+  } }, '⬆ Export bank JSON');
+
+  adminShell('bank', h('div', { class: 'stack' },
+    h('div', { class: 'card' }, formBox),
+    h('div', { class: 'card stack' },
+      h('div', { class: 'row between' }, h('h2', null, 'Question bank (' + items.length + ')'), exportBtn),
+      h('div', { class: 'toolbar' }, searchInput, diffSelect),
+      listBox),
+    h('div', { class: 'card stack' }, h('h2', null, '⬇ Bulk import questions (JSON)'),
+      h('p', { class: 'muted', style: 'margin:0' }, 'Paste up to 200 questions as a JSON array. Each needs q, 4 options and correctIndex (0–3).'),
+      importText, importErr,
+      h('button', { class: 'btn teal', onclick: async () => {
+        importErr.textContent = '';
+        let parsed;
+        try { parsed = JSON.parse(importText.value); } catch { importErr.textContent = 'That is not valid JSON.'; return; }
+        if (!Array.isArray(parsed)) { importErr.textContent = 'Paste a JSON array of questions.'; return; }
+        try {
+          const d = await adminApi('POST', '/api/admin/question-bank/import', { questions: parsed });
+          showToast('Imported ' + d.imported + ' question(s)' + (d.skipped ? ', skipped ' + d.skipped + ' invalid' : ''), 'ok');
+          renderAdminBank();
+        } catch (e) { importErr.textContent = e.message; }
+      } }, 'Import questions'))));
+  paintForm(); paintList();
+}
+
+/* ---- Registrations ---- */
+async function renderAdminRegistrations() {
+  adminShell('registrations', loadingView('Loading registrations…'));
+  let regs = [];
+  try { regs = (await adminApi('GET', '/api/admin/registrations')).registrations || []; }
+  catch (e) { if (adminToken()) adminShell('registrations', errorCard(e.message, '#registrations')); return; }
+  let filter = '';
+  const listBox = h('div', { class: 'stack-sm' });
+  const paint = () => {
+    const shown = regs.filter((r) => !filter || r.status === filter);
+    listBox.replaceChildren(...(shown.length ? shown.map((r) => {
+      const note = textInput({ maxlength: 200, placeholder: 'Admin note (optional)' });
+      note.value = r.adminNote || '';
+      const setStatus = async (status) => {
+        try {
+          await adminApi('POST', '/api/admin/registrations/' + r.id + '/status', { status, adminNote: note.value.trim() });
+          showToast('Team ' + r.teamName + ' ' + status, 'ok'); renderAdminRegistrations();
+        } catch (e) { showToast(e.message, 'err'); }
+      };
+      return h('div', { class: 'req-card ' + r.status },
+        h('div', { style: 'flex:1;min-width:240px' },
+          h('div', { class: 'row' }, h('strong', null, r.teamName),
+            h('span', { class: 'pill ' + (r.status === 'approved' ? 'finished' : r.status === 'rejected' ? '' : 'running') }, r.status)),
+          h('div', { class: 'muted', style: 'font-size:.88rem;margin-top:4px' },
+            'Captain: ' + r.captainName + ' · ' + r.contact + (r.note ? ' · “' + r.note + '”' : '') + ' · ' + fmtDate(r.createdAt)),
+          h('div', { style: 'margin-top:10px;max-width:420px' }, note)),
+        h('div', { class: 'row' },
+          r.status !== 'approved' ? h('button', { class: 'btn good sm', onclick: () => setStatus('approved') }, '✅ Approve') : null,
+          r.status !== 'rejected' ? h('button', { class: 'btn ghost sm', onclick: () => setStatus('rejected') }, 'Reject') : null,
+          r.status !== 'pending' ? h('button', { class: 'btn ghost sm', onclick: () => setStatus('pending') }, 'Back to pending') : null,
+          h('button', { class: 'btn danger sm', onclick: async () => {
+            if (await askConfirm('Delete registration?', r.teamName, 'Delete', true)) {
+              try { await adminApi('DELETE', '/api/admin/registrations/' + r.id); showToast('Deleted', 'ok'); renderAdminRegistrations(); }
+              catch (e) { showToast(e.message, 'err'); }
+            }
+          } }, '🗑')));
+    }) : [h('p', { class: 'muted', style: 'margin:0' }, 'No registration requests' + (filter ? ' with status “' + filter + '”' : ' yet') + '. Teams can register from the public site.')]));
+  };
+  const filterSelect = h('select', null,
+    h('option', { value: '' }, 'All statuses'),
+    ...['pending', 'approved', 'rejected'].map((s) => h('option', { value: s }, s[0].toUpperCase() + s.slice(1))));
+  filterSelect.addEventListener('change', () => { filter = filterSelect.value; paint(); });
+  adminShell('registrations', h('div', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h2', null, 'Team registrations (' + regs.length + ')'),
+      h('div', { class: 'row' }, filterSelect,
+        h('button', { class: 'btn ghost sm', onclick: () => renderAdminRegistrations() }, '↻ Refresh'))),
+    listBox));
+  paint();
+}
+
+/* ---- Settings ---- */
+async function renderAdminSettings() {
+  adminShell('settings', loadingView('Loading settings…'));
+  let event = null, db = null;
+  try {
+    [event, db] = await Promise.all([
+      adminApi('GET', '/api/admin/event').catch(() => null),
+      adminApi('GET', '/api/admin/supabase/status').catch(() => null),
+    ]);
+  } catch (e) { if (adminToken()) adminShell('settings', errorCard(e.message, '#settings')); return; }
+  const startAt = h('input', { type: 'datetime-local' });
+  if (event && event.startAt) {
+    const d = new Date(event.startAt);
+    if (!Number.isNaN(d.getTime())) {
+      const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+      startAt.value = local.toISOString().slice(0, 16);
+    }
+  }
+  const force = h('input', { type: 'checkbox', checked: event && event.forceUnlock ? true : null });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const dbText = !db ? 'Status unavailable'
+    : db.connected ? '✅ Supabase connected' + (db.tables ? ' · tables: ' + Object.entries(db.tables).map(([k, v]) => k + ' ' + (v ? '✓' : '✗')).join(', ') : '')
+    : db.configured ? '⚠️ Supabase configured but not connected — using local file storage'
+    : 'ℹ️ Supabase not configured — using local file storage (data/state.json)';
+  adminShell('settings', h('div', { class: 'stack' },
+    h('div', { class: 'card stack' }, h('h2', null, '🎉 Event launch'),
+      h('p', { class: 'muted', style: 'margin:0' },
+        'Before the start time the public home page shows a countdown. Turn on force-unlock to open the event early.'),
+      h('div', { class: 'two-col' }, field('Event start date/time', startAt),
+        h('label', { class: 'check-chip', style: 'align-self:end' }, force, 'Force unlock now')),
+      err,
+      h('button', { class: 'btn gold', onclick: async () => {
+        err.textContent = '';
+        try {
+          const body = { forceUnlock: force.checked };
+          if (startAt.value) body.startAt = new Date(startAt.value).toISOString();
+          const d = await adminApi('POST', '/api/admin/event', body);
+          showToast(d.unlocked || d.forceUnlock ? 'Event unlocked' : 'Event settings saved', 'ok');
+          await loadSiteInfo(); renderAdminSettings();
+        } catch (e) { err.textContent = e.message; }
+      } }, 'Save event settings')),
+    h('div', { class: 'card stack' }, h('h2', null, '🗄 Database'),
+      h('div', { class: 'db-bar ' + (db && db.connected ? 'connected' : 'pending') }, dbText),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn ghost', onclick: () => renderAdminSettings() }, '↻ Check status'),
+        h('button', { class: 'btn teal', onclick: async () => {
+          try { const d = await adminApi('POST', '/api/admin/supabase/sync', {}); showToast('Synced ' + d.syncedRooms + ' room(s) to Supabase', 'ok'); renderAdminSettings(); }
+          catch (e) { showToast(e.message, 'err'); }
+        } }, '⬆ Sync rooms to Supabase'))),
+    h('div', { class: 'card stack' }, h('h2', null, '🔐 Admin access'),
+      h('p', { class: 'muted', style: 'margin:0' },
+        'This dashboard lives on your secret route (ADMIN_ROUTE). Login uses ADMIN_EMAIL / ADMIN_PASSWORD from the server environment — change them there and redeploy to rotate credentials. Never share the secret route publicly.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn danger', onclick: adminLogout }, 'Log out')))));
+}
+
+/* ---------------- Router / init ---------------- */
+function route() {
+  stopAll();
+  const hash = (location.hash || '').replace(/^#\/?/, '');
+  if (IS_PORTAL) {
+    if (!adminToken()) { renderAdminLogin(); return; }
+    if (hash.startsWith('room/')) { renderAdminRoom(hash.slice(5).toUpperCase()); return; }
+    if (hash === 'rooms') return renderAdminRooms();
+    if (hash === 'bank') return renderAdminBank();
+    if (hash === 'registrations') return renderAdminRegistrations();
+    if (hash === 'settings') return renderAdminSettings();
+    return renderAdminOverview();
+  }
+  if (IS_VIEWER) { renderViewer(); return; }
+  if (hash === 'join') return renderJoin();
+  if (hash === 'watch') return renderWatch();
+  if (hash === 'register') return renderRegister();
+  if (hash === 'team') return renderTeam();
+  return renderHome();
+}
+async function init() {
+  await loadSiteInfo();
+  window.addEventListener('hashchange', route);
+  route();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();

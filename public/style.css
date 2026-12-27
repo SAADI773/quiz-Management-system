@@ -1565,3 +1565,83 @@ dialog p { margin: 10px 0 20px; color: var(--muted); }
   .reg-card { padding: 22px; }
   .blur-card { padding: 26px 18px; }
 }
+
+/* ---------- Admin dashboard (quiz management) ---------- */
+input[type=email], input[type=datetime-local] {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1.5px solid var(--line-strong);
+  background: rgba(7, 10, 24, 0.72);
+  color: var(--ink);
+  transition: border-color 0.18s, box-shadow 0.18s;
+  color-scheme: dark;
+}
+input[type=email]:focus, input[type=datetime-local]:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(245, 184, 0, 0.18);
+  outline: none;
+}
+.admin-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 18px 0 22px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.tab-btn {
+  padding: 10px 16px;
+  border-radius: 11px;
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--muted);
+  transition: background 0.18s, color 0.18s, transform 0.15s;
+}
+.tab-btn:hover { color: var(--ink); background: rgba(255, 255, 255, 0.08); transform: translateY(-1px); }
+.tab-btn.active {
+  color: var(--gold-ink);
+  background: linear-gradient(135deg, var(--gold), #ff8a3d);
+  box-shadow: 0 8px 22px rgba(245, 184, 0, 0.28);
+}
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 16px;
+}
+.dash-stat {
+  display: grid;
+  gap: 4px;
+  padding: 22px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--glass);
+  text-decoration: none;
+  transition: border-color 0.18s, transform 0.16s;
+}
+.dash-stat:hover { border-color: var(--gold); transform: translateY(-3px); }
+.dash-stat strong {
+  font-family: var(--display);
+  font-size: 2.4rem;
+  line-height: 1;
+  color: var(--gold-2);
+}
+.dash-stat span { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+.toolbar {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.toolbar > input { flex: 1 1 260px; }
+.toolbar > select { flex: 0 1 220px; }
+.ring-timer .val { display: grid; place-items: center; min-width: 64px; min-height: 64px; }
+@media (max-width: 640px) {
+  .admin-tabs { gap: 6px; padding: 6px; }
+  .tab-btn { padding: 9px 11px; font-size: 0.85rem; }
+  .toolbar > select { flex: 1 1 100%; }
+}
