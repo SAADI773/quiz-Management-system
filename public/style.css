@@ -1645,3 +1645,87 @@ input[type=email]:focus, input[type=datetime-local]:focus {
   .tab-btn { padding: 9px 11px; font-size: 0.85rem; }
   .toolbar > select { flex: 1 1 100%; }
 }
+
+/* ---------- Event countdown (big, simple) + Results dashboard ---------- */
+.event-countdown {
+  margin-top: 22px;
+  padding: 20px 22px;
+  text-align: center;
+  border-color: rgba(245, 184, 0, 0.45);
+}
+.event-countdown-label {
+  margin: 0;
+  font-family: var(--display);
+  font-size: clamp(1.25rem, 3vw, 1.7rem);
+  font-weight: 800;
+  color: var(--ink);
+}
+.event-countdown .countdown-bar.big {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+.countdown-bar.big .cd-box {
+  flex: 1 1 0;
+  max-width: 150px;
+  min-width: 82px;
+  padding: 18px 10px;
+  border-radius: 18px;
+}
+.countdown-bar.big .cd-box strong { font-size: clamp(2.4rem, 7vw, 3.6rem); }
+.countdown-bar.big .cd-box span { font-size: 0.78rem; }
+.event-countdown-sub { margin: 12px 0 0; font-weight: 700; }
+
+.results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+.result-category h2 { margin: 0; }
+.result-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+}
+.result-row.pos-1 { border-color: rgba(245, 184, 0, 0.55); background: rgba(245, 184, 0, 0.08); }
+.result-row.pos-2 { border-color: rgba(203, 213, 225, 0.4); }
+.result-row.pos-3 { border-color: rgba(217, 119, 6, 0.45); }
+.position-badge {
+  flex: 0 0 auto;
+  min-width: 74px;
+  text-align: center;
+  padding: 8px 10px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 0.92rem;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.position-badge.pos-1 { background: linear-gradient(135deg, var(--gold), #ff8a3d); color: var(--gold-ink); border-color: transparent; }
+.position-badge.pos-2 { background: rgba(203, 213, 225, 0.22); color: #e2e8f0; }
+.position-badge.pos-3 { background: rgba(217, 119, 6, 0.24); color: #fdba74; }
+.result-main { flex: 1; min-width: 0; }
+.result-main strong { font-size: 1.05rem; overflow-wrap: anywhere; }
+.result-sub { font-size: 0.88rem; margin-top: 2px; overflow-wrap: anywhere; }
+.result-score {
+  flex: 0 0 auto;
+  font-family: var(--display);
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--gold-2);
+  font-variant-numeric: tabular-nums;
+}
+.result-admin-row.unpublished { opacity: 0.62; }
+@media (max-width: 640px) {
+  .countdown-bar.big .cd-box { min-width: 70px; padding: 14px 6px; }
+  .results-grid { grid-template-columns: 1fr; }
+  .result-row { flex-wrap: wrap; }
+  .position-badge { min-width: 64px; }
+}

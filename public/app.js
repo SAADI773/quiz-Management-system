@@ -141,7 +141,8 @@ function publicHeader(active) {
     brand('#home'),
     h('nav', { class: 'site-nav', 'aria-label': 'Main' }, h('ul', { class: 'nav-links', style: 'list-style:none;margin:0;padding:0' },
       link('#home', 'Home', 'home'), link('#join', 'Join Quiz', 'join'),
-      link('#watch', 'Watch Live', 'watch'), link('#register', 'Register Team', 'register'))),
+      link('#watch', 'Watch Live', 'watch'), link('#results', '🏆 Results', 'results'),
+      link('#register', 'Register Team', 'register'))),
     h('div', { class: 'header-actions' }, soundButton(),
       h('a', { class: 'btn gold sm', href: '#join' }, '▶ Join with Code'))));
 }
@@ -153,6 +154,7 @@ function publicFooter() {
       h('div', { class: 'footer-col' }, h('h4', null, 'Play'), h('ul', null,
         h('li', null, h('a', { href: '#join' }, 'Join with room code')),
         h('li', null, h('a', { href: '#watch' }, 'Watch as spectator')),
+        h('li', null, h('a', { href: '#results' }, '🏆 Results (Quiz · Speech · Naat)')),
         h('li', null, h('a', { href: '#register' }, 'Register your team')))),
       h('div', { class: 'footer-col' }, h('h4', null, 'Format'), h('ul', null,
         h('li', null, siteInfo.rounds.length + ' knowledge rounds'),
@@ -191,20 +193,101 @@ async function loadSiteInfo() {
   } catch { /* keep defaults */ }
 }
 function countdownParts(startAt) {
-  const diff = Math.max(0, (Date.parse(startAt || '') || 0) - nowServer());
-  const s = Math.floor(diff / 1000);
-  return { days: Math.floor(s / 86400), hours: Math.floor((s % 86400) / 3600), mins: Math.floor((s % 3600) / 60), secs: s % 60 };
+  const diff = (Date.parse(startAt || '') || 0) - nowServer();
+  const s = Math.floor(Math.max(0, diff) / 1000);
+  return { diff, days: Math.floor(s / 86400), hours: Math.floor((s % 86400) / 3600), mins: Math.floor((s % 3600) / 60), secs: s % 60 };
+}
+function fmtEventDate(startAt) {
+  const ts = Date.parse(startAt || '');
+  if (!Number.isFinite(ts)) return '';
+  try {
+    return new Date(ts).toLocaleString('en-GB', {
+      timeZone: 'Asia/Karachi', day: 'numeric', month: 'short', year: 'numeric',
+      hour: 'numeric', minute: '2-digit', hour12: true,
+    }) + ' PKT';
+  } catch { return fmtDate(ts); }
+}
+/* Big simple countdown card: "Event starts in HH : MM : SS" (+ days if >24h).
+   Ticks every second via the cleanup registry; stops cleanly at zero. */
+function eventCountdownCard(ev) {
+  const target = fmtEventDate(ev && ev.startAt);
+  const label = h('p', { class: 'event-countdown-label' }, '⏳ Event starts in');
+  const boxes = h('div', { class: 'countdown-bar big', role: 'timer', 'aria-label': 'Time left until the event starts' });
+  const sub = h('p', { class: 'muted event-countdown-sub' }, target ? '📅 ' + target : '');
+  const paint = () => {
+    const t = countdownParts(ev && ev.startAt);
+    if (t.diff <= 0) {
+      label.textContent = '🎉 Event time has arrived!';
+      boxes.replaceChildren(...[['Hours', 0], ['Minutes', 0], ['Seconds', 0]]
+        .map(([l, v]) => h('div', { class: 'cd-box' }, h('strong', null, pad2(v)), h('span', null, l))));
+      return false;
+    }
+    const parts = t.days > 0
+      ? [['Days', t.days], ['Hours', t.hours], ['Minutes', t.mins], ['Seconds', t.secs]]
+      : [['Hours', t.hours], ['Minutes', t.mins], ['Seconds', t.secs]];
+    boxes.replaceChildren(...parts.map(([l, v]) =>
+      h('div', { class: 'cd-box' }, h('strong', null, pad2(v)), h('span', null, l))));
+    return true;
+  };
+  if (paint()) {
+    const id = every(() => { if (!paint()) clearInterval(id); }, 1000);
+  }
+  return h('div', { class: 'event-countdown card' }, label, boxes, sub);
+}
+
+/* ---------------- Results helpers (Quiz / Speech / Naat / ...) ---------------- */
+const RESULT_CATEGORY_ORDER = ['quiz', 'speech', 'naat'];
+const RESULT_CATEGORY_ICONS = { quiz: '🧠', speech: '🎤', naat: '🌙' };
+function resultCategoryIcon(category) {
+  return RESULT_CATEGORY_ICONS[String(category || '').trim().toLowerCase()] || '🏆';
+}
+function sortResultsClient(list) {
+  const rank = (c) => {
+    const i = RESULT_CATEGORY_ORDER.indexOf(String(c || '').trim().toLowerCase());
+    return i === -1 ? RESULT_CATEGORY_ORDER.length : i;
+  };
+  return [...(list || [])].sort((a, b) =>
+    rank(a.category) - rank(b.category) ||
+    String(a.category || '').localeCompare(String(b.category || '')) ||
+    (Number(a.position) || 99) - (Number(b.position) || 99) ||
+    (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+}
+function groupResults(list) {
+  const groups = [];
+  const byKey = new Map();
+  for (const r of sortResultsClient(list)) {
+    const key = String(r.category || 'Other').trim().toLowerCase();
+    if (!byKey.has(key)) { const g = { category: r.category || 'Other', items: [] }; byKey.set(key, g); groups.push(g); }
+    byKey.get(key).items.push(r);
+  }
+  return groups;
+}
+function positionLabel(p) {
+  const n = Number(p) || 0;
+  if (n === 1) return '🥇 1st';
+  if (n === 2) return '🥈 2nd';
+  if (n === 3) return '🥉 3rd';
+  return '#' + n;
+}
+function resultRow(r) {
+  return h('div', { class: 'result-row pos-' + (Number(r.position) || 0) },
+    h('span', { class: 'position-badge pos-' + (Number(r.position) || 0) }, positionLabel(r.position)),
+    h('div', { class: 'result-main' },
+      h('strong', null, r.name || ''),
+      r.teamOrInstitution ? h('div', { class: 'muted result-sub' }, r.teamOrInstitution) : null,
+      r.remarks ? h('div', { class: 'muted result-sub' }, r.remarks) : null),
+    r.score ? h('span', { class: 'result-score' }, String(r.score)) : null);
+}
+function resultsGroupsView(results) {
+  return h('div', { class: 'results-grid' }, ...groupResults(results).map((g) =>
+    h('section', { class: 'card stack result-category' },
+      h('h2', null, resultCategoryIcon(g.category) + ' ' + g.category + ' Results'),
+      h('div', { class: 'stack-sm' }, ...g.items.map(resultRow)))));
 }
 function renderHome() {
   const ev = siteInfo.event || {};
   const locked = ev.startAt && !ev.unlocked && !ev.forceUnlock;
-  const cd = h('div', { class: 'countdown-bar', id: 'cd-bar' });
-  const paintCd = () => {
-    const t = countdownParts(ev.startAt);
-    cd.replaceChildren(...[['Days', t.days], ['Hours', t.hours], ['Minutes', t.mins], ['Seconds', t.secs]]
-      .map(([label, v]) => h('div', { class: 'cd-box' }, h('strong', null, pad2(v)), h('span', null, label))));
-  };
-  if (locked) { paintCd(); every(paintCd, 1000); }
+  const showCountdown = !!ev.startAt && Date.parse(ev.startAt) > nowServer();
 
   const preview = h('div', { class: 'preview-card', 'aria-hidden': 'true' },
     h('div', { class: 'preview-top' }, h('span', { class: 'pill running' }, '● Live'), h('span', { class: 'muted' }, 'Question 12 / ' + siteInfo.totalQuestions)),
@@ -223,10 +306,11 @@ function renderHome() {
       h('h1', null, siteInfo.title, h('br'), h('span', { class: 'grad-text' }, 'Head to head. Seconds to answer.')),
       h('p', { class: 'lead' }, 'Two teams, ' + siteInfo.totalQuestions + ' MCQs across ' + siteInfo.rounds.length +
         ' rounds, and a ' + siteInfo.defaultQuestionTimeSec + '-second countdown on every question. Join with the room code your host gives you.'),
-      locked ? h('div', { class: 'stack' }, cd, h('p', { class: 'muted' }, 'Launching ', h('strong', null, fmtDate(Date.parse(ev.startAt))))) : null,
+      showCountdown ? eventCountdownCard(ev) : null,
       h('div', { class: 'hero-cta', style: 'margin-top:22px' },
         h('a', { class: 'btn gold lg', href: '#join' }, '▶ Join Quiz'),
         h('a', { class: 'btn ghost lg', href: '#watch' }, '👀 Watch Live'),
+        h('a', { class: 'btn ghost lg', href: '#results' }, '🏆 Results'),
         h('a', { class: 'btn ghost lg', href: '#register' }, 'Register Team')),
       h('div', { class: 'hero-meta' },
         h('span', null, '⏱ ' + siteInfo.defaultQuestionTimeSec + 's per question'),
@@ -238,6 +322,24 @@ function renderHome() {
     ...[[siteInfo.defaultQuestionTimeSec + 's', 'Question timer'], [String(siteInfo.totalQuestions), 'Questions per game'],
         [String(siteInfo.rounds.length), 'Knowledge rounds'], ['2', 'Teams battle']]
       .map(([n, l]) => h('div', { class: 'stat-box' }, h('strong', null, n), h('span', null, l)))));
+
+  const resultsPreviewBody = h('div', { class: 'stack-sm' },
+    h('p', { class: 'muted center', style: 'margin:0' }, 'Results will be announced soon.'));
+  const resultsPreview = h('section', { class: 'section', id: 'results-preview', style: 'padding-bottom:0' },
+    h('div', { class: 'container' },
+      h('div', { class: 'section-head' }, h('h2', null, '🏆 Results'),
+        h('p', null, 'Quiz · Speech · Naat — winners and positions')),
+      h('div', { class: 'card stack' }, resultsPreviewBody,
+        h('div', { class: 'row', style: 'justify-content:center' },
+          h('a', { class: 'btn gold', href: '#results' }, 'View Full Results Dashboard')))));
+  api('GET', '/api/results').then((d) => {
+    const results = d.results || [];
+    if (!results.length) return;
+    resultsPreviewBody.replaceChildren(...groupResults(results).map((g) =>
+      h('div', { class: 'stack-sm' },
+        h('h3', { style: 'margin:6px 0 2px' }, resultCategoryIcon(g.category) + ' ' + g.category),
+        ...g.items.slice(0, 3).map(resultRow))));
+  }).catch(() => { /* keep empty-state text */ });
 
   const rounds = h('section', { class: 'section', id: 'rounds' }, h('div', { class: 'container' },
     h('div', { class: 'section-head' }, h('h2', null, 'Quiz Rounds'),
@@ -265,7 +367,7 @@ function renderHome() {
         h('a', { class: 'btn gold lg', href: '#join' }, 'Join with Code'),
         h('a', { class: 'btn ghost lg', href: '#register' }, 'Register Team')))));
 
-  mountPublic('home', h('div', null, hero, stats, rounds, steps, cta));
+  mountPublic('home', h('div', null, hero, stats, resultsPreview, rounds, steps, cta));
 }
 
 /* ---------------- Public: join / watch / register ---------------- */
@@ -344,6 +446,36 @@ function renderRegister() {
       field('Team name *', teamName), field('Captain name *', captain),
       field('Contact (email / WhatsApp) *', contact), field('Note', note), err, done,
       h('button', { class: 'btn gold lg full', onclick: submit }, 'Send Registration Request'))));
+}
+
+/* ---------------- Public: results dashboard ---------------- */
+async function renderResults() {
+  mountPublic('results', h('div', { class: 'wrap' },
+    h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, '🏆 Results Dashboard'),
+      h('h1', null, 'Results'), h('p', null, 'Quiz · Speech · Naat — winners and positions')),
+    loadingView('Loading results…')));
+  let results = [], event = siteInfo.event || {};
+  try {
+    const d = await api('GET', '/api/results');
+    results = d.results || [];
+    if (d.event) event = d.event;
+  } catch (e) {
+    mountPublic('results', errorCard(e.message, '#results'));
+    return;
+  }
+  const showCountdown = event && event.startAt && Date.parse(event.startAt) > nowServer();
+  mountPublic('results', h('div', { class: 'wrap' },
+    h('div', { class: 'dash-head center' }, h('span', { class: 'eyebrow' }, '🏆 Results Dashboard'),
+      h('h1', null, 'Results'), h('p', null, 'Quiz · Speech · Naat — winners and positions')),
+    showCountdown ? h('div', { style: 'max-width:640px;margin:0 auto 22px' }, eventCountdownCard(event)) : null,
+    results.length
+      ? resultsGroupsView(results)
+      : h('div', { class: 'card stack center' },
+          h('h2', null, '⏳ Results will be announced soon.'),
+          h('p', { class: 'muted', style: 'margin:0' },
+            'Quiz, Speech and Naat results will appear here as soon as the host publishes them.'),
+          h('div', { class: 'row', style: 'justify-content:center' },
+            h('a', { class: 'btn ghost', href: '#home' }, 'Back to Home')))));
 }
 
 /* ---------------- Live arena (team + viewer) ---------------- */
@@ -596,7 +728,7 @@ async function adminLogout() {
 }
 const ADMIN_TABS = [
   ['overview', '📊 Overview'], ['rooms', '🎮 Quiz Rooms'], ['bank', '❓ Question Bank'],
-  ['registrations', '📝 Registrations'], ['settings', '⚙️ Settings'],
+  ['results', '🏆 Results'], ['registrations', '📝 Registrations'], ['settings', '⚙️ Settings'],
 ];
 function adminShell(activeTab, content) {
   const email = localStorage.getItem(PORTAL_EMAIL_KEY) || '';
@@ -692,6 +824,7 @@ async function renderAdminOverview() {
         h('div', { class: 'row' },
           h('a', { class: 'btn gold', href: '#rooms' }, '🎮 Create quiz room'),
           h('a', { class: 'btn ghost', href: '#bank' }, '❓ Add / edit questions'),
+          h('a', { class: 'btn ghost', href: '#results' }, '🏆 Publish results'),
           h('a', { class: 'btn ghost', href: '#registrations' }, '📝 Review registrations' + (pending ? ' (' + pending + ' pending)' : '')),
           h('a', { class: 'btn ghost', href: '#settings' }, '⚙️ Event & database'))));
     adminShell('overview', content);
@@ -1128,6 +1261,175 @@ async function renderAdminRegistrations() {
   paint();
 }
 
+/* ---- Results (Quiz / Speech / Naat / ...) ---- */
+async function renderAdminResults() {
+  adminShell('results', loadingView('Loading results…'));
+  let results = [];
+  try { results = (await adminApi('GET', '/api/admin/results')).results || []; }
+  catch (e) { if (adminToken()) adminShell('results', errorCard(e.message, '#results')); return; }
+
+  let editingId = null;
+  let filter = '';
+  const CATEGORIES = ['Quiz', 'Speech', 'Naat'];
+  const categorySelect = h('select', null,
+    ...CATEGORIES.map((c) => h('option', { value: c }, resultCategoryIcon(c) + ' ' + c)),
+    h('option', { value: '__other' }, 'Other (custom category)'));
+  const customCategory = textInput({ maxlength: 40, placeholder: 'e.g. Tilawat, Debate, Essay' });
+  const customWrap = h('div', { style: 'display:none' }, field('Custom category *', customCategory));
+  categorySelect.addEventListener('change', () => {
+    customWrap.style.display = categorySelect.value === '__other' ? '' : 'none';
+  });
+  const position = h('input', { type: 'number', min: 1, max: 99, value: 1 });
+  const name = textInput({ maxlength: 80, placeholder: 'Winner name / team name' });
+  const teamOrInstitution = textInput({ maxlength: 80, placeholder: 'Team / class / institution (optional)' });
+  const score = textInput({ maxlength: 40, placeholder: 'e.g. 95/100 (optional)' });
+  const remarks = textInput({ maxlength: 200, placeholder: 'Remarks (optional)' });
+  const published = h('input', { type: 'checkbox', checked: true });
+  const formErr = h('p', { class: 'error', role: 'alert' });
+  const formTitle = h('h2', null, '🏆 Add result');
+  const submitBtn = h('button', { class: 'btn gold' }, '＋ Add Result');
+  const cancelBtn = h('button', { class: 'btn ghost', style: 'display:none' }, 'Cancel edit');
+
+  const resetForm = () => {
+    editingId = null;
+    categorySelect.value = 'Quiz';
+    customCategory.value = '';
+    customWrap.style.display = 'none';
+    position.value = 1;
+    [name, teamOrInstitution, score, remarks].forEach((i) => { i.value = ''; });
+    published.checked = true;
+    formErr.textContent = '';
+    formTitle.textContent = '🏆 Add result';
+    submitBtn.textContent = '＋ Add Result';
+    cancelBtn.style.display = 'none';
+  };
+  cancelBtn.addEventListener('click', resetForm);
+  submitBtn.addEventListener('click', async () => {
+    formErr.textContent = '';
+    const category = categorySelect.value === '__other' ? customCategory.value.trim() : categorySelect.value;
+    const body = {
+      category,
+      position: Number(position.value),
+      name: name.value.trim(),
+      teamOrInstitution: teamOrInstitution.value.trim(),
+      score: score.value.trim(),
+      remarks: remarks.value.trim(),
+      published: published.checked,
+    };
+    if (!body.category) { formErr.textContent = 'Enter a category (e.g. Quiz, Speech, Naat).'; return; }
+    if (!body.name) { formErr.textContent = 'Enter the winner name.'; return; }
+    if (!Number.isInteger(body.position) || body.position < 1 || body.position > 99) {
+      formErr.textContent = 'Position must be a whole number between 1 and 99.'; return;
+    }
+    submitBtn.disabled = true;
+    try {
+      if (editingId) {
+        await adminApi('PATCH', '/api/admin/results/' + editingId, body);
+        showToast('Result updated', 'ok');
+      } else {
+        await adminApi('POST', '/api/admin/results', body);
+        showToast('Result added (' + body.category + ' · ' + positionLabel(body.position) + ')', 'ok');
+      }
+      renderAdminResults();
+    } catch (e) { formErr.textContent = e.message; submitBtn.disabled = false; }
+  });
+
+  const startEdit = (r) => {
+    editingId = r.id;
+    const known = CATEGORIES.find((c) => c.toLowerCase() === String(r.category || '').trim().toLowerCase());
+    if (known) {
+      categorySelect.value = known;
+      customCategory.value = '';
+      customWrap.style.display = 'none';
+    } else {
+      categorySelect.value = '__other';
+      customCategory.value = r.category || '';
+      customWrap.style.display = '';
+    }
+    position.value = r.position || 1;
+    name.value = r.name || '';
+    teamOrInstitution.value = r.teamOrInstitution || '';
+    score.value = r.score || '';
+    remarks.value = r.remarks || '';
+    published.checked = !!r.published;
+    formErr.textContent = '';
+    formTitle.textContent = '✏️ Edit result — ' + (r.category || '') + ' ' + positionLabel(r.position);
+    submitBtn.textContent = 'Save changes';
+    cancelBtn.style.display = '';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    name.focus();
+  };
+
+  const listBox = h('div', { class: 'stack' });
+  const paintList = () => {
+    const shown = results.filter((r) => !filter ||
+      String(r.category || '').trim().toLowerCase() === filter);
+    if (!shown.length) {
+      listBox.replaceChildren(h('p', { class: 'muted', style: 'margin:0' },
+        results.length ? 'No results in this category yet.'
+          : 'No results yet. Add the first Quiz, Speech or Naat result above — published results appear on the public Results page.'));
+      return;
+    }
+    listBox.replaceChildren(...groupResults(shown).map((g) =>
+      h('div', { class: 'stack-sm' },
+        h('h3', { style: 'margin:8px 0 2px' }, resultCategoryIcon(g.category) + ' ' + g.category + ' (' + g.items.length + ')'),
+        ...g.items.map((r) => h('div', { class: 'req-card result-admin-row' + (r.published ? '' : ' unpublished') },
+          h('div', { style: 'flex:1;min-width:220px' },
+            h('div', { class: 'row' },
+              h('span', { class: 'position-badge pos-' + (Number(r.position) || 0) }, positionLabel(r.position)),
+              h('strong', null, r.name || ''),
+              h('span', { class: 'pill ' + (r.published ? 'finished' : 'running') }, r.published ? 'Published' : 'Hidden')),
+            h('div', { class: 'muted', style: 'font-size:.88rem;margin-top:4px' },
+              [r.teamOrInstitution, r.score ? 'Score: ' + r.score : '', r.remarks].filter(Boolean).join(' · ') || '—')),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn ghost sm', onclick: () => startEdit(r) }, '✏️ Edit'),
+            h('button', { class: 'btn ghost sm', onclick: async () => {
+              try {
+                await adminApi('PATCH', '/api/admin/results/' + r.id, { published: !r.published });
+                showToast(r.published ? 'Result hidden from public page' : 'Result published', 'ok');
+                renderAdminResults();
+              } catch (e) { showToast(e.message, 'err'); }
+            } }, r.published ? '🙈 Unpublish' : '📢 Publish'),
+            h('button', { class: 'btn danger sm', onclick: async () => {
+              if (await askConfirm('Delete result?', (r.category || '') + ' · ' + positionLabel(r.position) + ' · ' + (r.name || ''), 'Delete', true)) {
+                try { await adminApi('DELETE', '/api/admin/results/' + r.id); showToast('Deleted', 'ok'); renderAdminResults(); }
+                catch (e) { showToast(e.message, 'err'); }
+              }
+            } }, '🗑')))))));
+  };
+
+  const filterSelect = h('select', null, h('option', { value: '' }, 'All categories'));
+  const seenCats = [];
+  for (const r of sortResultsClient(results)) {
+    const key = String(r.category || '').trim().toLowerCase();
+    if (key && !seenCats.includes(key)) {
+      seenCats.push(key);
+      filterSelect.append(h('option', { value: key }, resultCategoryIcon(r.category) + ' ' + r.category));
+    }
+  }
+  filterSelect.addEventListener('change', () => { filter = filterSelect.value; paintList(); });
+
+  adminShell('results', h('div', { class: 'stack' },
+    h('div', { class: 'card stack' }, formTitle,
+      h('p', { class: 'muted', style: 'margin:0' },
+        'Publish Quiz, Speech, Naat (or any custom category) results. Published results show on the public ',
+        h('a', { href: '/', target: '_blank', rel: 'noopener' }, 'Results dashboard'), ' (#results).'),
+      h('div', { class: 'two-col' }, field('Category *', categorySelect), field('Position * (1, 2, 3…)', position)),
+      customWrap,
+      field('Winner name / team *', name),
+      h('div', { class: 'two-col' }, field('Team / institution', teamOrInstitution), field('Score', score)),
+      field('Remarks', remarks),
+      h('label', { class: 'check-chip' }, published, 'Published (visible on public Results page)'),
+      formErr,
+      h('div', { class: 'row' }, submitBtn, cancelBtn)),
+    h('div', { class: 'card stack' },
+      h('div', { class: 'row between' }, h('h2', null, 'Results (' + results.length + ')'),
+        h('div', { class: 'row' }, filterSelect,
+          h('button', { class: 'btn ghost sm', onclick: () => renderAdminResults() }, '↻ Refresh'))),
+      listBox)));
+  paintList();
+}
+
 /* ---- Settings ---- */
 async function renderAdminSettings() {
   adminShell('settings', loadingView('Loading settings…'));
@@ -1192,6 +1494,7 @@ function route() {
     if (hash.startsWith('room/')) { renderAdminRoom(hash.slice(5).toUpperCase()); return; }
     if (hash === 'rooms') return renderAdminRooms();
     if (hash === 'bank') return renderAdminBank();
+    if (hash === 'results') return renderAdminResults();
     if (hash === 'registrations') return renderAdminRegistrations();
     if (hash === 'settings') return renderAdminSettings();
     return renderAdminOverview();
@@ -1199,6 +1502,7 @@ function route() {
   if (IS_VIEWER) { renderViewer(); return; }
   if (hash === 'join') return renderJoin();
   if (hash === 'watch') return renderWatch();
+  if (hash === 'results') return renderResults();
   if (hash === 'register') return renderRegister();
   if (hash === 'team') return renderTeam();
   return renderHome();
