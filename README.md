@@ -22,9 +22,12 @@ If Supabase env vars are omitted, the server automatically falls back to local `
 
 ## Front-end & Admin Dashboard
 
-- **Public site (`/`)** — home page with rounds/countdown, team registration (`#register`),
-  join a quiz with the 6-character room code (`#join`), live team arena with timer/scoreboard,
-  and spectator mode (`#watch` → `/watch/<CODE>`).
+- **Public site (`/`)** — home page with a big countdown timer to the event start
+  (default **28 Dec 2026, 6:00 PM PKT**, set via `EVENT_START_AT` / admin Settings),
+  rounds, team registration (`#register`), join a quiz with the 6-character room code
+  (`#join`), live team arena with timer/scoreboard, spectator mode (`#watch` →
+  `/watch/<CODE>`), and the **Results dashboard (`#results`)** showing published
+  Quiz / Speech / Naat (and any custom category) winners with positions and scores.
 - **Admin dashboard (`/<ADMIN_ROUTE>`)** — log in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`, then:
   - **Overview** — rooms, live matches, bank questions, pending registrations, event status.
   - **Quiz Rooms** — create rooms (default / selected-rounds / custom questions, team names,
@@ -33,6 +36,10 @@ If Supabase env vars are omitted, the server automatically falls back to local `
   - **Room quiz management** — add/edit/delete questions inside a room, jump to a question
     while live, and import questions from the bank into a lobby room.
   - **Question Bank** — add/edit/delete/search/filter questions, bulk JSON import, JSON export.
+  - **Results** — add/edit/publish/unpublish/delete Quiz, Speech, Naat or custom-category
+    results (position, winner, team/institution, score, remarks); published results appear
+    on the public `#results` dashboard. Stored in Supabase `quiz_settings` (`results` key)
+    or local `data/state.json` — no extra table needed.
   - **Registrations** — approve/reject/delete team requests with admin notes.
   - **Settings** — event start time / force-unlock, Supabase status and sync.
 
