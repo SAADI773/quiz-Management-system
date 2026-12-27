@@ -20,6 +20,25 @@ Zero npm dependencies (runs on Node.js 18+).
 
 If Supabase env vars are omitted, the server automatically falls back to local `data/state.json`.
 
+## Front-end & Admin Dashboard
+
+- **Public site (`/`)** — home page with rounds/countdown, team registration (`#register`),
+  join a quiz with the 6-character room code (`#join`), live team arena with timer/scoreboard,
+  and spectator mode (`#watch` → `/watch/<CODE>`).
+- **Admin dashboard (`/<ADMIN_ROUTE>`)** — log in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`, then:
+  - **Overview** — rooms, live matches, bank questions, pending registrations, event status.
+  - **Quiz Rooms** — create rooms (default / selected-rounds / custom questions, team names,
+    timer, spectator access), share/regenerate the join code, start/next/previous/reveal/
+    restart-timer/end live control, answer sheet with score override, archive/delete.
+  - **Room quiz management** — add/edit/delete questions inside a room, jump to a question
+    while live, and import questions from the bank into a lobby room.
+  - **Question Bank** — add/edit/delete/search/filter questions, bulk JSON import, JSON export.
+  - **Registrations** — approve/reject/delete team requests with admin notes.
+  - **Settings** — event start time / force-unlock, Supabase status and sync.
+
+The dashboard is only reachable on the secret `ADMIN_ROUTE`; there is no public admin link
+and no credentials are hard-coded in the front-end.
+
 ## Deploy to Render (Free Tier + Supabase)
 
 1. Push your code to GitHub (this repo includes `render.yaml`).
