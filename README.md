@@ -67,4 +67,4 @@ and no credentials are hard-coded in the front-end.
 
 - Never commit `.env` or `data/state.json` (both are in `.gitignore`).
 - Keep `SUPABASE_SERVICE_ROLE_KEY` strictly on the server (Render/Railway env vars); it is never sent to browsers.
-- All 4 Supabase tables have RLS enabled with `anon` and `authenticated` access revoked.
+- All 9 Supabase tables have RLS enabled with `anon` and `authenticated` access revoked.
