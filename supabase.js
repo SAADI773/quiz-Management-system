@@ -263,7 +263,10 @@ async function loadStateFromSupabase() {
   const eventRow = (settings || []).find((s) => s.key === 'event');
   const eventConfig = eventRow && eventRow.value ? eventRow.value : null;
 
-  return { rooms: map, registrations: regs, eventConfig };
+  const resultsRow = (settings || []).find((s) => s.key === 'results');
+  const results = resultsRow && Array.isArray(resultsRow.value) ? resultsRow.value : null;
+
+  return { rooms: map, registrations: regs, eventConfig, results };
 }
 
 // ---------- Room sync ----------
@@ -407,6 +410,17 @@ async function syncEventSettingToSupabase(eventConfig) {
   });
 }
 
+// Results (Quiz / Speech / Naat / ...) live in quiz_settings under 'results'
+// as a JSON array — no extra table needed.
+async function syncResultsToSupabase(results) {
+  if (!configured) return;
+  await rest('quiz_settings?on_conflict=key', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: { key: 'results', value: Array.isArray(results) ? results : [], updated_at: new Date().toISOString() },
+  });
+}
+
 // ---------- Viewer sync ----------
 
 async function upsertViewer(viewer) {
@@ -491,12 +505,13 @@ async function loadBankFromSupabase() {
 
 // ---------- Bulk sync ----------
 
-async function syncAllRooms(roomsObj, registrations, eventConfig) {
+async function syncAllRooms(roomsObj, registrations, eventConfig, results) {
   if (!configured) return 0;
   const list = Object.values(roomsObj || {});
   for (const room of list) await syncRoomToSupabase(room);
   for (const reg of registrations || []) await syncRegistrationToSupabase(reg);
   if (eventConfig) await syncEventSettingToSupabase(eventConfig);
+  if (Array.isArray(results)) await syncResultsToSupabase(results);
   return list.length;
 }
 
@@ -543,6 +558,7 @@ module.exports = {
   syncRegistrationToSupabase,
   deleteRegistrationFromSupabase,
   syncEventSettingToSupabase,
+  syncResultsToSupabase,
   syncAllRooms,
   // Admin sessions
   saveAdminSession,

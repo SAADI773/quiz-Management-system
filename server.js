@@ -170,12 +170,13 @@ function roundsFor(qs) {
 }
 
 // ---------- event config ----------
-const DEFAULT_EVENT_START = String(process.env.EVENT_START_AT || '2026-12-28T10:00:00+05:00').trim();
+const DEFAULT_EVENT_START = String(process.env.EVENT_START_AT || '2026-12-28T18:00:00+05:00').trim();
 
 // ---------- in-memory state ----------
 let state = {
   rooms: {},
   registrations: [],
+  results: [],
   eventConfig: { startAt: DEFAULT_EVENT_START, forceUnlock: false },
 };
 // In-memory viewer tracking: roomCode -> Map<viewerToken, viewerObj>
@@ -187,6 +188,7 @@ try {
     const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
     state.rooms = parsed.rooms || {};
     state.registrations = Array.isArray(parsed.registrations) ? parsed.registrations : [];
+    state.results = Array.isArray(parsed.results) ? parsed.results : [];
     state.eventConfig = parsed.eventConfig && parsed.eventConfig.startAt
       ? { startAt: parsed.eventConfig.startAt, forceUnlock: !!parsed.eventConfig.forceUnlock }
       : { startAt: DEFAULT_EVENT_START, forceUnlock: false };
@@ -202,6 +204,55 @@ function getEventStatus() {
   const now = Date.now();
   const unlocked = forceUnlock || (Number.isFinite(startMs) && now >= startMs);
   return { startAt, startMs: Number.isFinite(startMs) ? startMs : null, forceUnlock, unlocked, serverNow: now };
+}
+
+// ---------- results (Quiz / Speech / Naat / custom categories) ----------
+const RESULT_CATEGORY_ORDER = ['quiz', 'speech', 'naat'];
+function sortResults(list) {
+  const rank = (c) => {
+    const i = RESULT_CATEGORY_ORDER.indexOf(String(c || '').trim().toLowerCase());
+    return i === -1 ? RESULT_CATEGORY_ORDER.length : i;
+  };
+  return [...(list || [])].sort((a, b) =>
+    rank(a.category) - rank(b.category) ||
+    String(a.category || '').localeCompare(String(b.category || '')) ||
+    (Number(a.position) || 99) - (Number(b.position) || 99) ||
+    (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+}
+function cleanResultText(v, max) {
+  return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').slice(0, max);
+}
+/* Validate/normalise result fields. With `existing`, missing fields keep
+   their current values (PATCH); without it, category+name+position are
+   required (POST). Throws HttpError(400) on invalid input. */
+function resultFields(b, existing) {
+  const src = existing || {};
+  const pick = (key) => (b[key] !== undefined ? b[key] : src[key]);
+  const category = cleanResultText(pick('category'), 40);
+  const name = cleanResultText(pick('name'), 80);
+  const position = Number(pick('position'));
+  if (!category) throw new HttpError(400, 'Category is required (e.g. Quiz, Speech, Naat).');
+  if (!name) throw new HttpError(400, 'Winner name is required.');
+  if (!Number.isInteger(position) || position < 1 || position > 99) {
+    throw new HttpError(400, 'Position must be a whole number between 1 and 99.');
+  }
+  return {
+    category,
+    position,
+    name,
+    teamOrInstitution: cleanResultText(pick('teamOrInstitution'), 80),
+    score: cleanResultText(pick('score'), 40),
+    remarks: cleanResultText(pick('remarks'), 200),
+    published: b.published !== undefined ? !!b.published
+      : (existing ? !!existing.published : true),
+  };
+}
+function persistResults() {
+  save();
+  if (supabase.configured) {
+    supabase.syncResultsToSupabase(state.results || [])
+      .catch((e) => console.error('Supabase results sync failed:', e.message));
+  }
 }
 
 let supabaseLastStatus = null;
@@ -278,6 +329,9 @@ async function initSupabase() {
       }
       if (remote && remote.eventConfig && remote.eventConfig.startAt) {
         state.eventConfig = { startAt: remote.eventConfig.startAt, forceUnlock: !!remote.eventConfig.forceUnlock };
+      }
+      if (remote && Array.isArray(remote.results)) {
+        state.results = remote.results;
       }
       persistLocal();
       console.log(`Supabase connected (${Object.keys(state.rooms).length} rooms loaded).`);
@@ -752,7 +806,14 @@ async function handleApi(req, res, url) {
       rounds: ROUNDS,
       event: ev,
       pendingRequestsCount: (state.registrations || []).filter((r) => r.status === 'pending').length,
+      resultsCount: (state.results || []).filter((r) => r.published).length,
     });
+  }
+
+  // ── Public results (Quiz / Speech / Naat / ...) ─────────────────────
+  if (method === 'GET' && p === '/api/results') {
+    const results = sortResults((state.results || []).filter((r) => r.published));
+    return send(res, 200, { results, event: getEventStatus() });
   }
 
   // ── Team registration request ───────────────────────────────────────
@@ -994,7 +1055,7 @@ async function handleApi(req, res, url) {
     }
     if (method === 'POST' && p === '/api/admin/supabase/sync') {
       if (!supabase.configured) throw new HttpError(400, 'Supabase is not configured in .env.');
-      const count = await supabase.syncAllRooms(state.rooms, state.registrations, state.eventConfig);
+      const count = await supabase.syncAllRooms(state.rooms, state.registrations, state.eventConfig, state.results);
       supabaseLastStatus = await supabase.checkConnection();
       return send(res, 200, { ok: true, syncedRooms: count, status: supabaseLastStatus });
     }
@@ -1053,6 +1114,38 @@ async function handleApi(req, res, url) {
         state.registrations.splice(idx, 1);
         save();
         if (supabase.configured) supabase.deleteRegistrationFromSupabase(id).catch(() => {});
+        return send(res, 200, { ok: true });
+      }
+    }
+
+    // ── Results management (Quiz / Speech / Naat / ...) ────────────────
+    if (method === 'GET' && p === '/api/admin/results') {
+      return send(res, 200, { results: sortResults(state.results || []) });
+    }
+    if (method === 'POST' && p === '/api/admin/results') {
+      const b = await readBody(req);
+      const fields = resultFields(b, null);
+      if (!Array.isArray(state.results)) state.results = [];
+      const now = Date.now();
+      const result = { id: 'res_' + rid(5), ...fields, createdAt: now, updatedAt: now };
+      state.results.push(result);
+      persistResults();
+      return send(res, 201, { ok: true, result });
+    }
+    if ((m = p.match(/^\/api\/admin\/results\/([a-zA-Z0-9_-]+)$/))) {
+      const id = m[1];
+      const idx = (state.results || []).findIndex((r) => r.id === id);
+      if (idx === -1) throw new HttpError(404, 'Result not found.');
+      if (method === 'PATCH') {
+        const b = await readBody(req);
+        const fields = resultFields(b, state.results[idx]);
+        state.results[idx] = { ...state.results[idx], ...fields, updatedAt: Date.now() };
+        persistResults();
+        return send(res, 200, { ok: true, result: state.results[idx] });
+      }
+      if (method === 'DELETE') {
+        state.results.splice(idx, 1);
+        persistResults();
         return send(res, 200, { ok: true });
       }
     }
